@@ -65,7 +65,7 @@ export const window = () => ({ fullscreen: false });
 export const focused = () => globalThis.FOCUS || null;
 EOF
   echo '{"type":"module"}' > "$d/package.json"
-  for f in crew draw panel chat photos reactions main; do sed -E 's#from "\./([a-z]+)\.js"#from "./\1.mjs"#' "$(mod_dir)/$f.js" > "$d/$f.mjs"; done
+  for f in crew draw panel chat photos reactions voice main; do sed -E 's#from "\./([a-z]+)\.js"#from "./\1.mjs"#' "$(mod_dir)/$f.js" > "$d/$f.mjs"; done
   cat > "$d/run.mjs" <<EOF
 const { default: Office } = await import("./main.mjs");
 const timers = [];
