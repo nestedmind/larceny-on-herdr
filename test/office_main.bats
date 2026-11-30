@@ -1914,3 +1914,71 @@ console.log(out.join(" "));'
   [ "$status" -eq 0 ]
   [ "$output" = "entrance entrance 0 matt back scofield matt entrance matt" ]
 }
+
+# ---------- the meeting-room laptop (#178), through the real render ----------
+
+LAPTOP='
+terms().push({ address: "tyoda", name: "yoda", state: "live", agent: "claude", status: "working", labels: { crew: "sandbox", role: "advisor" } });
+const yoda = () => terms().find((t) => t.name === "yoda");
+// The laptops a render draws: their ids, in drawing order.
+const laps = (root) => all(root.node).map(id).filter((i) => /^laptop-/.test(i || "")).join(",") || "-";
+const green = (root, name) => { const n = find(root, name); return !!n && all(n).some((q) => q.fill === "#3fae69f2"); };
+const walking = () => office.walks.get("yoda").legs.length > 0;
+// Before his session he wandered, so he walks to the table first.
+const sitDown = () => { render(); later(3000); render(); settle(); };
+const settle = () => { for (let i = 0; i < 6; i++) { timers.filter((t) => !t.cancelled).sort((a, b) => a.ms - b.ms).forEach((t) => { t.cancelled = true; t.fn({ notify() {} }); }); render(); } };
+'
+
+@test "the office draws Yoda's laptop while he sits at the table, none on the walk out or in, and one again once he is back" {
+  run office_js "$LAPTOP"'
+let root = render();
+const before = laps(root);
+sitDown(); root = render();
+const out = [laps(root), green(root, "laptop-yoda")];
+yoda().status = "done"; yoda().labels.place = "lounge";
+root = render();                                   // sent away, not off yet: still seated, the screen dim
+out.push(laps(root), green(root, "laptop-yoda"));
+later(3000); render(); later(100); root = render();
+out.push(walking(), laps(root));
+settle(); root = render();
+out.push(walking(), laps(root));
+yoda().status = "working"; delete yoda().labels.place;
+render(); later(3000); render(); later(100); root = render();
+out.push(walking(), laps(root));
+settle(); root = render();
+out.push(walking(), laps(root), green(root, "laptop-yoda"));
+console.log(before, out.join(" "));'
+  [ "$status" -eq 0 ]
+  [ "$output" = "- laptop-yoda true laptop-yoda false true - false - true - false laptop-yoda true" ]
+}
+
+@test "the laptop is drawn under the people, and with the lights off drawn again over the night" {
+  run office_js "$LAPTOP"'
+const order = (root) => { const ids = all(root.node).map(id).filter(Boolean); return [ids.indexOf("laptop-yoda"), ids.indexOf("m-yoda"), ids.indexOf("laptop-night-yoda"), ids.indexOf("hit-yoda")]; };
+sitDown();
+const [day, person, none] = order(render());
+office.lights = false;
+let root; for (let i = 0; i < 40; i++) root = render();
+const [d2, p2, night, hit] = order(root);
+console.log(day >= 0 && day < person, none, d2 >= 0 && d2 < p2, night > p2 && night < hit, green(root, "laptop-night-yoda"));
+office.lights = true;
+console.log(laps(render()));'
+  [ "$status" -eq 0 ]
+  [ "${lines[0]}" = "true -1 true true true" ]
+  [ "${lines[1]}" = "laptop-yoda" ]
+}
+
+@test "a night built for the laptops is built again when a laptop goes" {
+  run office_js "$LAPTOP"'
+sitDown();
+office.lights = false;
+for (let i = 0; i < 40; i++) render();
+const pools = () => office.night.layers[1].ops.filter((o) => o.fill === "#3fae690f").length;
+const seated = pools();
+yoda().status = "done"; yoda().labels.place = "lounge";
+render(); later(3000); render(); later(100);
+for (let i = 0; i < 40; i++) render();
+console.log(seated, pools(), laps(render()));'
+  [ "$status" -eq 0 ]
+  [ "$output" = "1 0 -" ]
+}

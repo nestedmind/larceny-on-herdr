@@ -10,7 +10,7 @@ import { View, div, image } from "gpui-kit";
 import { v_flex, h_flex, h_resizable, resizable_panel } from "gpui-base";
 import { terminals, panes, run, exec, appHome, notify, props, theme, settings, layout, shared, setShared, openOverlay, closeOverlay, focused, window as appWindow } from "herdr";
 import { OFFICE_PING_MS, confettiPieces, pingCall, newToasts, toastStep, toastDismiss, toastPhase, TOAST_SLIDE_MS, seededRand, rallyOf, standLook, MATT_SEAT_HOLD, mattSeatedAt, restAt, screensSeen, snapStay, LIGHTS_KEY, LIGHTS_SEEN_KEY, lightsFrom, lightsSignal, lightsValue, chimeSignal, chimeCall, chimePlayCall, cheerDone, PAD, TYPING_HOLD, aspectOf, doArgs, findNode as findNodeById, entryFor, floorKey, focusArrived, idleMinutesOf, mattTypingAt, newMemory, pickIdleMs, recoveryFor, chatGone, clampPanelW, crewOf, fullTerminalOverlay, termId, modNameOf, modScanCall, resolveModName, holdersAcquire, holdersRelease, panelWidthKey, PANEL_MIN, serialQueue, settingsCall, termHeld, fitScale, fullscreenPlan, restoreSteps, stageBg, layoutCrew, legsOf, prsCall, PRS_EVERY_MS, REPOS_EVERY_MS, lockCall, nextGoal, officePane, pathTo, pickWorkspace, posAt, repoNames, reposCall, crewCall, namesOf, reactDirCall, reactDirOf, stackTags, stageSize, startCall, startPlan, unlockCall, walkChain, WALK_SPEED, workspaceDir, mattOutOf, backCall, hiddenAt, mattOutStep } from "./crew.js";
-import { BLOCKED, PAL, SLOTS, ball, confettiEls, dogEls, figureBox, floorLayer, floorSvg, floorSvgName, glow, hitBox, labels, mover, nightLayers, personEls, Layer } from "./draw.js";
+import { BLOCKED, PAL, SLOTS, ball, confettiEls, dogEls, figureBox, floorLayer, floorSvg, floorSvgName, glow, hitBox, labels, laptopEl, mover, nightLayers, personEls, Layer } from "./draw.js";
 import { imagePath } from "./photos.js";
 import * as fs from "fs/promises";
 import { Panel } from "./panel.js";
@@ -1146,8 +1146,13 @@ export default class CrewOffice extends View {
     // drawing inside is draw.js's, and a click on the figure does what a click on its tag does.
     // What the kitchen and the table put on someone follows where they stand (standLook), so the room they are leaving
     // does not change before they set off.
-    const looks = new Map(L.people.map((p) => [p.id, standLook(this.looks.get(p.id), p, mo.get(p.id).rest)]));
+    const looks = new Map(L.people.map((p) => [p.id, standLook(this.looks.get(p.id), p, mo.get(p.id).rest, mo.get(p.id).walking)]));
     this.looks = looks;
+    // The meeting room's laptops lie on the table before their owners' chairs, lit while the owner is at rest there.
+    const laptops = L.people.filter((p) => looks.get(p.id).laptop).map((p) => {
+      const m = mo.get(p.id);
+      return { id: p.id, x: m.x, y: m.y, face: looks.get(p.id).lapFace, lit: m.rest };
+    });
     const rally = rallyOf(L.people.map((p) => ({ look: looks.get(p.id), walking: mo.get(p.id).walking })));
     // People, back to front: sorted by y each render.
     const order = [...L.people].sort((a, b) => mo.get(a.id).y - mo.get(b.id).y);
@@ -1195,8 +1200,9 @@ export default class CrewOffice extends View {
     // change in the lit screens (an agent changing state) keeps the last finished night on screen until the new one is built.
     let nightEls = [];
     if (!this.lights) {
-      const nkey = `${key}|${lit.map(([d, s]) => `${d.cx},${d.y},${s}`).join(";")}`;
-      if (!this.night || this.night.key !== nkey) this.night = { key: nkey, layers: nightLayers(L, lit) };
+      const bright = laptops.filter((lap) => lap.lit);
+      const nkey = `${key}|${lit.map(([d, s]) => `${d.cx},${d.y},${s}`).join(";")}|${bright.map((lap) => `${lap.x},${lap.y},${lap.face}`).join(";")}`;
+      if (!this.night || this.night.key !== nkey) this.night = { key: nkey, layers: nightLayers(L, lit, bright) };
       let budget = BUILD_MS;
       for (const layer of this.night.layers) {
         const t0 = Date.now();
@@ -1207,7 +1213,8 @@ export default class CrewOffice extends View {
       if (ready) this.nightLast = this.night.layers;
       else building = true;
       const use = ready ? this.night.layers : this.nightLast || this.night.layers;
-      nightEls = use.map((layer) => layer.at(k).el(ready || use === this.nightLast ? undefined : 0)).concat(lit.flatMap(([d, s]) => glow(d, s, k)));
+      nightEls = use.map((layer) => layer.at(k).el(ready || use === this.nightLast ? undefined : 0)).concat(lit.flatMap(([d, s]) => glow(d, s, k)))
+        .concat(bright.map((lap) => laptopEl(L, lap, k, "laptop-night-" + lap.id)));
     }
     // A layer still being built carries on in the next render, one tick on.
     if (building) this.keepBuilding();
@@ -1220,7 +1227,7 @@ export default class CrewOffice extends View {
       .child(pic ? image(pic).absolute().left(0).top(0).w(u(L.W)).h(u(L.H)) : this.floorView);
     const floor = div().id("floor").relative().flex_none().w(u(L.W)).h(u(L.H)).rounded(6).bg(PAL.wall)
       .child(floorBox).children(glows).child(plaque.el())
-      .children(ball(L, k, rally)).children(figures).children(alive.flatMap(({ b, pieces }) => confettiEls(b, pieces, k))).children(nightEls).children(hits)
+      .children(laptops.map((lap) => laptopEl(L, lap, k, "laptop-" + lap.id))).children(ball(L, k, rally)).children(figures).children(alive.flatMap(({ b, pieces }) => confettiEls(b, pieces, k))).children(nightEls).children(hits)
       // Room labels, repo chips and the wall screen's text stay bright at night, so they come after it.
       .children(labels(L, k, crew.length)).children(tags)
       // The toasts are in the floor's box, as the prototype's are in its stage: after everything, so they are on top.

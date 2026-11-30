@@ -1,0 +1,207 @@
+#!/usr/bin/env bats
+# The advisor and the teacher get a laptop in the meeting room (ticket #178): who gets one, when it is drawn, and how
+# it is drawn on the table edge in front of each chair.
+
+bats_require_minimum_version 1.5.0
+load test_helper
+
+mod_dir() { printf '%s\n' "$REPO_ROOT/office/crew-office"; }
+
+crew_js() {
+  command -v node >/dev/null || skip "node not installed"
+  cp "$(mod_dir)/crew.js" "$BATS_TEST_TMPDIR/crew.mjs"
+  node --input-type=module -e "import * as crew from '$BATS_TEST_TMPDIR/crew.mjs'; $1"
+}
+
+# draw.js with gpui-kit replaced by a stub that records nothing it does not have to.
+draw_js() {
+  command -v node >/dev/null || skip "node not installed"
+  local d="$BATS_TEST_TMPDIR/draw"
+  mkdir -p "$d/node_modules/gpui-kit"
+  cat > "$d/node_modules/gpui-kit/index.js" <<'JS'
+function el() { const node = { kids: [], props: {} }; const p = new Proxy(node, { get(t, k) { if (k === "node") return t; return (...a) => { if (k === "child") t.kids.push(a[0]); else if (k === "children") t.kids.push(...a[0]); else t.props[k] = a; return p; }; } }); return p; }
+export const div = el;
+export const svg = () => el();
+globalThis.window = { paint_path: (path, fill) => { const e = el(); e.node.fill = fill; return e; } };
+const mk = () => { const b = new Proxy({}, { get: (t, k) => k === "build" ? () => ({}) : () => b }); return b; };
+export const PathBuilder = { fill: mk, stroke: mk };
+JS
+  echo '{"type":"module"}' > "$d/package.json"
+  for f in crew draw; do sed 's#from "\./crew\.js"#from "./crew.mjs"#' "$(mod_dir)/$f.js" > "$d/$f.mjs"; done
+  (cd "$d" && node --input-type=module -e "import * as draw from './draw.mjs'; import * as crew from './crew.mjs'; $1")
+}
+
+HELPERS='
+const T = (name, status, labels = {}) => ({address: "t-" + name, name, state: "live", status, cwd: "/ws/" + name, labels: {crew: "w", ...labels}});
+const lay = (ts, o = {}) => crew.layoutCrew(crew.crewOf(ts, "w"), ["api"], 0, o);
+const laptops = (L) => L.people.filter((p) => p.laptop).map((p) => p.id).sort().join(",") || "-";
+'
+
+@test "Yoda and Sara have a laptop at their own meeting chairs" {
+  run crew_js "$HELPERS"'
+const L = lay([T("yoda", "working", {role: "advisor"}), T("sara", "idle", {role: "teacher"})]);
+console.log(laptops(L), L.people.filter((p) => p.laptop).map((p) => p.place).join(","));'
+  [ "$status" -eq 0 ]
+  [ "$output" = "sara,yoda meeting,meeting" ]
+}
+
+@test "in a meeting only the advisor and the teacher get a laptop: not Matt, Scofield, Amy, a coder, Maya or an extra advisor" {
+  run crew_js "$HELPERS"'
+const m = (n, role) => T(n, "idle", {role, meeting: "1"});
+const both = [m("yoda", "advisor"), m("sara", "teacher")];
+const out = [[m("scofield", "coordinator"), m("amy", "reviewer"), m("sheba", "coder")], [m("maya", ""), m("opemipo", ""), m("yoda-2", "advisor")]].map((others) => {
+  const L = lay([...both, ...others]);
+  return L.people.filter((p) => p.place === "meeting").length + ":" + laptops(L);
+});
+console.log(out.join(" "));'
+  [ "$status" -eq 0 ]
+  [ "$output" = "6:sara,yoda 6:sara,yoda" ]
+}
+
+@test "the laptop follows a renamed roster: its advisor and teacher by name or by role, and not a coder called yoda" {
+  run crew_js "$HELPERS"'
+const names = {coordinator: "Boss", reviewer: "Rev", advisor: "Obi", teacher: "Ada", coders: ["Yoda"], person: ""};
+const m = (n, role) => T(n, "idle", {role, meeting: "1"});
+const byName = lay([m("obi", ""), m("ada", ""), m("yoda", "coder")], {names});
+const byRole = lay([m("zed", "advisor"), m("kim", "teacher")], {names});
+console.log(laptops(byName), laptops(byRole));'
+  [ "$status" -eq 0 ]
+  [ "$output" = "sara,yoda sara,yoda" ]
+}
+
+@test "Yoda and Sara away from the meeting room have no laptop" {
+  run crew_js "$HELPERS"'
+const out = [["lounge"], ["kitchen"], ["pong"], ["rest"]].map(([place]) => laptops(lay([T("yoda", "idle", {role: "advisor", place}), T("sara", "idle", {role: "teacher", place})])));
+console.log(out.join(" "), laptops(lay([])));'
+  [ "$status" -eq 0 ]
+  [ "$output" = "- - - - -" ]
+}
+
+@test "standLook gives the laptop on arrival, keeps it while they sit, and takes it away once they walk" {
+  run crew_js '
+const seat = { laptop: true, face: "e" }, gone = { laptop: false, face: "s" };
+let look;
+const step = (p, rest, walking) => { look = crew.standLook(look, p, rest, walking); return look.laptop ? look.lapFace : "-"; };
+console.log([
+  step(gone, true, false),   // at rest in the lounge
+  step(seat, false, false),  // sent to the table, not off yet
+  step(seat, false, true),   // walking in
+  step(seat, true, false),   // sat down
+  step(gone, false, false),  // sent away, still seated: it stays, facing as the chair does
+  step(gone, false, true),   // walking out
+  step(gone, false, false),  // stopped on the way (a new floor), still not there
+  step(gone, true, false),
+].join(" "));'
+  [ "$status" -eq 0 ]
+  [ "$output" = "- - - e e - - -" ]
+}
+
+@test "standLook never draws a laptop on someone walking, not even from one meeting chair to another or on a first sight" {
+  run crew_js '
+const seat = { laptop: true, face: "w" };
+const sat = crew.standLook(undefined, seat, true, false);
+console.log(crew.standLook(sat, { laptop: true, face: "n" }, false, true).laptop, crew.standLook(undefined, seat, false, true).laptop, sat.laptop, sat.lapFace);'
+  [ "$status" -eq 0 ]
+  [ "$output" = "false false true w" ]
+}
+
+# World units. For a chair facing east, the table edge is 5 east of the person; the numbers are Maya's design.
+@test "an east-facing laptop: the deck 0.6 inside the table edge, three key rows by the hinge, the trackpad by the person, the lid beyond with its strip facing them" {
+  run draw_js '
+const table = { x: 100, y: 40, w: 40, h: 36 };
+const s = draw.laptopShapes({ meetTable: table }, { x: 95, y: 50, face: "e", lit: true });
+const r = (v) => +v.toFixed(2);
+console.log(s.map((q) => [r(q.x), r(q.y), r(q.w), r(q.h), q.r, q.fill].join(",")).join("\n"));'
+  [ "$status" -eq 0 ]
+  [ "$output" = "100.6,45.5,4.6,9,0.8,#d8dde4
+102.6,46.5,0.55,7,0.2,#b9c1cc
+103.4,46.5,0.55,7,0.2,#b9c1cc
+104.2,46.5,0.55,7,0.2,#b9c1cc
+101.1,48.4,1.3,3.2,0.3,#b9c1cc
+105.2,45.3,2.2,9.4,0.7,#262a35
+105.45,46.2,0.8,7.6,0.4,#3fae69f2" ]
+}
+
+@test "the laptop turns with the seat: west, south and north are the east one mirrored and turned onto their own table edges" {
+  run draw_js '
+const table = { x: 100, y: 40, w: 40, h: 36 }, W = { meetTable: table };
+const r = (v) => +v.toFixed(2);
+const draw1 = (at) => draw.laptopShapes(W, { ...at, lit: true });
+// Each shape as [distance into the table from the edge in front of the person, offset along the edge, depth, width].
+const local = (at) => draw1(at).map((q) => {
+  const f = at.face;
+  const u = f === "e" ? q.x - 100 : f === "w" ? 140 - q.x - q.w : f === "s" ? q.y - 40 : 76 - q.y - q.h;
+  const across = f === "e" || f === "w";
+  const v = across ? q.y - at.y : q.x - at.x;
+  return [r(u), r(v), r(across ? q.w : q.h), r(across ? q.h : q.w), q.r, q.fill].join(",");
+}).join(";");
+const east = local({ x: 95, y: 50, face: "e" });
+console.log(local({ x: 145, y: 66, face: "w" }) === east, local({ x: 109, y: 32, face: "s" }) === east, local({ x: 131, y: 86, face: "n" }) === east);'
+  [ "$status" -eq 0 ]
+  [ "$output" = "true true true" ]
+}
+
+@test "every meeting chair's laptop lies on the table in front of that chair, centred on it" {
+  run draw_js '
+const out = [];
+for (const aspect of [0, 1, 3]) {
+  const w = crew.worldFor(["api", "web"], aspect);
+  const t = w.meetTable;
+  const chairs = [...w.meetingSpots, w.meetSeats.yoda, w.meetSeats.sara];
+  const boxes = chairs.map((c) => {
+    const s = draw.laptopShapes(w, { x: c.x, y: c.y, face: c.face, lit: true });
+    const x0 = Math.min(...s.map((q) => q.x)), y0 = Math.min(...s.map((q) => q.y));
+    const x1 = Math.max(...s.map((q) => q.x + q.w)), y1 = Math.max(...s.map((q) => q.y + q.h));
+    const inside = x0 >= t.x - 1e-6 && y0 >= t.y - 1e-6 && x1 <= t.x + t.w + 1e-6 && y1 <= t.y + t.h + 1e-6;
+    const centred = c.face === "e" || c.face === "w" ? Math.abs((y0 + y1) / 2 - c.y) < 1e-6 : Math.abs((x0 + x1) / 2 - c.x) < 1e-6;
+    const near = c.face === "e" ? x0 - t.x : c.face === "w" ? t.x + t.w - x1 : c.face === "s" ? y0 - t.y : t.y + t.h - y1;
+    return { x0, y0, x1, y1, ok: inside && centred && Math.abs(near - 0.6) < 1e-6 };
+  });
+  out.push(chairs.length + ":" + boxes.every((b) => b.ok));
+}
+console.log(out.join(" "));'
+  [ "$status" -eq 0 ]
+  [ "$output" = "8:true 8:true 8:true" ]
+}
+
+@test "the table the floor draws is the table the laptops are placed on" {
+  run draw_js '
+const w = crew.worldFor(["api"], 3);
+const g = draw.floorLayer(w, 1);
+const t = w.meetTable;
+console.log(g.ops.filter((o) => o.fill === draw.PAL.woodDark && o.div && [o.div.x - t.x, o.div.y - t.y, o.div.w - t.w, o.div.h - t.h].every((d) => Math.abs(d) < 1e-6)).length, t.w, t.h);'
+  [ "$status" -eq 0 ]
+  [ "$output" = "1 40 36" ]
+}
+
+@test "a laptop whose owner is not at rest has a dim strip" {
+  run draw_js '
+const W = { meetTable: { x: 100, y: 40, w: 40, h: 36 } };
+const strip = (lit) => draw.laptopShapes(W, { x: 95, y: 50, face: "e", lit }).at(-1).fill;
+console.log(strip(true) === draw.PAL.work + "f2", strip(false) === draw.PAL.screen + "e6", draw.PAL.laptopKey);'
+  [ "$status" -eq 0 ]
+  [ "$output" = "true true #b9c1cc" ]
+}
+
+@test "at night each lit laptop pools a little work light 4 units into the table, and an unlit one none" {
+  run draw_js '
+const w = crew.worldFor(["api"]);
+const t = w.meetTable;
+const r = (v) => +v.toFixed(2);
+const pools = (laps) => draw.nightLayers(w, [], laps)[1].ops.filter((o) => o.fill.startsWith(draw.PAL.work)).map((o) => {
+  const xs = o.cmds.filter((c) => c.length > 1).map((c) => c[1]), ys = o.cmds.filter((c) => c.length > 1).map((c) => c[2]);
+  const x0 = Math.min(...xs), x1 = Math.max(...xs), y0 = Math.min(...ys), y1 = Math.max(...ys);
+  return [r((x0 + x1) / 2 - t.x), r((y0 + y1) / 2 - t.y), r((x1 - x0) / 2), o.fill.slice(7)].join(",");
+}).join(" ");
+console.log(pools([{ x: t.x - 5, y: t.y + 10, face: "e", lit: true }]));
+console.log(pools([{ x: t.x + 45, y: t.y + 10, face: "w", lit: true }]));
+console.log(pools([{ x: t.x + 9, y: t.y - 8, face: "s", lit: true }]));
+console.log(pools([{ x: t.x + 31, y: t.y + 46, face: "n", lit: true }]));
+console.log("[" + pools([{ x: t.x - 5, y: t.y + 10, face: "e", lit: false }]) + "]", draw.nightLayers(w, [])[1].ops.length > 0);'
+  [ "$status" -eq 0 ]
+  [ "${lines[0]}" = "4,10,12,0f 4,10,8,1a 4,10,5,29" ]
+  [ "${lines[1]}" = "36,10,12,0f 36,10,8,1a 36,10,5,29" ]
+  [ "${lines[2]}" = "9,4,12,0f 9,4,8,1a 9,4,5,29" ]
+  [ "${lines[3]}" = "31,32,12,0f 31,32,8,1a 31,32,5,29" ]
+  [ "${lines[4]}" = "[] true" ]
+}
