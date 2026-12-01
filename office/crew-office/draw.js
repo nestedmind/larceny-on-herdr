@@ -541,10 +541,12 @@ export function floorLayer(world, k, mod = () => "crew-office") {
 
 const pillW = (text, size) => text.length * size * 0.62 + 12;
 
-const pill = (text, x, y, k, bg, ink, size, center) => {
-  const w = pillW(text, size);
+// `max` (px) cuts a pill whose text needs more: it is then that wide, and its text ends in an ellipsis.
+const pill = (text, x, y, k, bg, ink, size, center, max = Infinity) => {
+  const full = pillW(text, size);
+  const w = Math.min(full, max);
   return div().absolute().left(x * k - (center ? w / 2 : 0)).top(y * k).h(size + 5).px(6).rounded_full().bg(bg)
-    .text_size(size).font_semibold().text_color(ink).whitespace_nowrap().child(text);
+    .text_size(size).font_semibold().text_color(ink).whitespace_nowrap().when(w < full, (el) => el.w(w).truncate()).child(text);
 };
 
 /** The wall screen's line: "1 agent running", "0 agents running", "4 agents running". */
@@ -554,11 +556,15 @@ export function agentsRunning(n) {
 
 const labelSize = (k) => Math.max(8, Math.min(11, 5 * k));
 
-/** A room's name at its top left corner (not a repo's chip or the leads' name): where its pill lies, in floor px. */
+/**
+ * A room's name (not a repo's chip): where its pill lies, in floor px. It is at the room's top left corner, except the
+ * leads room's, which is by its left wall halfway down the pod: the tags of those at the top desks stack upwards from
+ * there and the bottom desks' downwards, so none covers it. It goes down with the pod as that room grows taller.
+ */
 export function roomNameBox(r, k) {
-  const at = { meet: [6, 20], kitchen: [6, 178], lounge: [8, 161.5], matt: [18, 172], pong: [6, 166], rest: [6, 166] };
+  const at = { leads: [6, 55], meet: [6, 20], kitchen: [6, 178], lounge: [8, 161.5], matt: [18, 172], pong: [6, 166], rest: [6, 166] };
   const [dx, dy] = at[r.kind] || [6, 6];
-  const s = shiftOf(r, 0, 0);
+  const s = shiftOf(r, 0, r.kind === "leads" ? 0.5 : 0);
   const size = Math.max(7, labelSize(k) - 1);
   return { x: (r.x0 + dx + s.dx) * k, y: (dy + s.dy) * k, w: pillW(r.label.toUpperCase(), size), h: size + 5, size };
 }
@@ -568,15 +574,10 @@ export function labels(world, k, crewCount) {
   const size = labelSize(k);
   for (const r of world.rooms) {
     if (r.kind === "repo") { // the repo's chip sits under its pod, which is centred in the room
-      out.push(pill(r.label, r.x + r.w / 2, 100 + shiftOf(r).dy, k, PAL.chip, PAL.chipInk, size, true));
+      // A long repo name is cut to its room's width.
+      out.push(pill(r.label, r.x + r.w / 2, 100 + shiftOf(r).dy, k, PAL.chip, PAL.chipInk, size, true, r.w * k - 4));
       continue;
     }
-    if (r.kind === "leads") { // the leads' name is centred over the door, under the pod
-      const h = Math.max(7, size - 1) + 5;
-      out.push(pill(r.label.toUpperCase(), r.x0 + r.w0 / 2 + shiftOf(r).dx, 112 +shiftOf(r).dy - h / 2 / k, k, PAL.label, PAL.labelInk, Math.max(7, size - 1), true));
-      continue;
-    }
-    // Room names stay at the room's top left corner.
     const box = roomNameBox(r, k);
     out.push(pill(r.label.toUpperCase(), box.x / k, box.y / k, k, PAL.label, PAL.labelInk, box.size));
   }

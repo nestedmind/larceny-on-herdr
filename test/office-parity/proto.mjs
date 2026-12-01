@@ -36,7 +36,7 @@ export async function openPrototype(file = DEFAULT_PROTO) {
     const pal = {};
     for (const n of Array.from(cs).concat(["--accent"])) if (/^--((fl|st)-|accent$|p-)/.test(n)) pal[n.slice(2)] = cs.getPropertyValue(n).trim();
     const strip = (o) => JSON.parse(JSON.stringify(o));
-    return { W: b.W, H: b.H, ROOMS: strip(b.ROOMS), ROOM_W: strip(b.ROOM_W),DESKS: strip(b.DESKS), MATT_DESK: strip(b.MATT_DESK), SPOTS: strip(b.SPOTS), MEET_SEATS: strip(b.MEET_SEATS),
+    return { W: b.W, H: b.H, ROOMS: strip(b.ROOMS), ROOM_W: strip(b.ROOM_W), DESKS: strip(b.DESKS), MATT_DESK: strip(b.MATT_DESK), SPOTS: strip(b.SPOTS), MEET_SEATS: strip(b.MEET_SEATS),
       DOG_BED: strip(b.DOG_BED), HOME_DESK: strip(b.HOME_DESK), PODS: strip(b.PODS), PLACE_OF_THEN: strip(b.PLACE_OF_THEN), pal };
   })()`);
   return {

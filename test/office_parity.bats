@@ -41,6 +41,16 @@ copy_mod() {
   [[ "$output" == *"FAIL"* ]]
 }
 
+@test "in a two-repo case the rooms and desks are held to the prototype's own, not to a rule worked out for other repo counts" {
+  local changed="$BATS_TEST_TMPDIR/changed.html"
+  cp "$PROTO" "$changed"
+  sed -i 's/api:     { x: 0,   y: 0,   w: 110,/api:     { x: 0,   y: 0,   w: 112,/' "$changed"
+  grep -q 'w: 112,' "$changed"
+  run node "$TOOL/run.mjs" --proto "$changed" --case two-repos-native
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"repo:api w0: office "*"off by -4 px"* ]]
+}
+
 @test "a colour that differs from the prototype's palette is reported" {
   copy_mod
   sed -i 's/oak: "#d8a874"/oak: "#d8a875"/' "$MOD/draw.js"

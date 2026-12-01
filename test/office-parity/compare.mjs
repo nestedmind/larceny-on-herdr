@@ -8,17 +8,30 @@
 
 export const LIMIT = 1;
 
+// The prototype has two repos. A case with two is held to its rooms, desks and seats as they are; for another number
+// of repos its floor is worked out from its api room by `ruled` below.
 const worldOf = (P, n) => {
+  const bottom = ["matt", "kitchen", "lounge", "pong", "rest"].map((k) => [k, P.ROOMS[k]]);
+  if (n !== 2) return ruled(P, n, bottom);
+  const rooms = new Map([["#0", P.ROOMS.api], ["#1", P.ROOMS.web], ["leads", P.ROOMS.leads], ["meet", P.ROOMS.meet], ...bottom]);
+  const desks = new Map([["matt", P.MATT_DESK]]);
+  ["api", "web"].forEach((repo, i) => P.DESKS.filter((d) => d.room === repo).forEach((d, j) => desks.set(`#${i}:${j + 1}`, d)));
+  for (const key of ["opemipo", "maya", "scofield", "amy"]) desks.set(key, P.DESKS.find((q) => q.key === key));
+  return { rooms, desks, spots: P.SPOTS, meetSeats: P.MEET_SEATS, bed: P.DOG_BED };
+};
+
+const ruled = (P, n, bottom) => {
   const a = P.ROOMS.api;
-  // The prototype's rule for the top row (ROOM_W): each repo room and the meeting room are as wide as each other, their
-  // least width or whatever fills the prototype's floor beside the leads room, whose width never changes.
+  // The rule for the top row, which is crew.js's (the prototype only names the widths, in ROOM_W): each repo room and the
+  // meeting room are as wide as each other, their least width or whatever fills the prototype's floor beside the leads
+  // room, whose width never changes. KEEP IN STEP WITH worldFor.
   const side = Math.max(P.ROOM_W.repo, P.ROOM_W.meet, (P.W - P.ROOM_W.leads) / (n + 1));
   const rooms = new Map();
   for (let i = 0; i < n; i++) rooms.set("#" + i, { ...a, x: i * side, w: side, door: i * side + side / 2 });
   rooms.set("leads", { ...P.ROOMS.leads, x: n * side, w: P.ROOM_W.leads, door: n * side + (P.ROOMS.leads.door - P.ROOMS.leads.x) });
   const meetX = n * side + P.ROOM_W.leads;
   rooms.set("meet", { ...P.ROOMS.meet, x: meetX, w: side, door: meetX + side / 2 });
-  for (const k of ["matt", "kitchen", "lounge", "pong", "rest"]) rooms.set(k, P.ROOMS[k]);
+  for (const [k, room] of bottom) rooms.set(k, room);
   // Desks, by the office's room key: repo rooms repeat the prototype's api pod; leads moves with its room.
   const desks = new Map();
   const moveBy = (d, dx) => ({ ...d, x: d.x + dx, cx: d.cx + dx, seat: { x: d.seat.x + dx, y: d.seat.y } });
@@ -76,7 +89,7 @@ export const CHECKS = {
     }
     const leads = keyed("leads");
     if (leads) f.axis("rooms", leads.key, "w", leads.w, [P.ROOM_W.leads, P.ROOM_W.leads]);
-    f.axis("rooms", "floor", "width-at-least-prototype",Math.max(L.W, P.W), [L.W, L.W]);
+    f.axis("rooms", "floor", "width-at-least-prototype", Math.max(L.W, P.W), [L.W, L.W]);
   },
 
   /** Desks, their seats, Matt's desk, the standing spots, the meeting seats and the dog's bed. */
@@ -229,8 +242,10 @@ export const CHECKS = {
       items.push({ p, t, d, w, h, held, up: sideOf(p) === "n" });
     }
     // The prototype's own rules, in its units (u = px a unit here): a 0.6 unit gap, the tag kept 2 units inside the
-    // floor's edges, and pulled back inside the bottom edge. Nothing here is taken from the office. Where the office
-    // differs, the difference is listed in KNOWN (cases.mjs) with its ticket and is not counted as a failure.
+    // floor's edges, and pulled back inside the bottom edge. One rule here is the office's and not the prototype's,
+    // `held` above (ticket #202): it is part of the office's design for the narrow rooms, so it is not listed as a
+    // difference, and a change to it in main.js must be made here too. Where the office differs from this replay, the
+    // difference is listed in KNOWN (cases.mjs) with its ticket and is not counted as a failure.
     const placed = [];
     for (const a of [...items].sort((s, u) => s.d.y - u.d.y || s.d.x - u.d.x)) {
       const x0 = a.held(a.d.x - a.w / 2); // the prototype tests overlap on the box before the floor's edges hold it
