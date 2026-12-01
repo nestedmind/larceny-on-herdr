@@ -117,7 +117,9 @@ export async function drawOffice({ Office, crew, draw }, { agents, repos, stage,
     const fit = crew.fitScale(office.size, L);
     const floor = all(root.node).find((n) => "relative" in n.props && v(n, "w") !== undefined && all(n).some((m) => String(v(m, "id") || "").startsWith("m-")));
     if (!floor) throw new Error("the floor element was not found in the office's tree");
-    const out = { L, k: fit.k, fits: fit.fits, floorBox: { w: v(floor, "w"), h: v(floor, "h") }, people: {}, hits: {}, tags: {}, ops: draw.floorLayer(L, fit.k).ops };
+    const out = { L, k: fit.k, fits: fit.fits, floorBox: { w: v(floor, "w"), h: v(floor, "h") }, people: {}, hits: {}, tags: {}, ops: draw.floorLayer(L, fit.k).ops,
+      // Who is walking in this frame (main.js's motion): their tag hangs just below them and is not stacked.
+      walking: new Set([...office.walks].filter(([, w]) => w.legs.length > 0 || w.arming).map(([id]) => id)) };
     const walk = (n, ox, oy) => {
       const x = ox + (v(n, "left") || 0), y = oy + (v(n, "top") || 0);
       const id = String(v(n, "id") || "");

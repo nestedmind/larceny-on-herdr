@@ -266,13 +266,22 @@ use_fakes() {
   [[ "$output" == *" y: office"* ]]
 }
 
-@test "the known differences are exactly the ones listed (#29 and #206): 9, 3, 4 and 3 in the four cases, and 3, 6, 1, 3, 1 and 4 in the six seating cases" {
+@test "the known differences are exactly the ones listed (#29 and #206): 5, 2, 2 and 1 in the four cases, and 3, 6, 1, 3, 1 and 4 in the six seating cases" {
   run node "$TOOL/run.mjs"
   [ "$status" -eq 0 ]
-  [[ "$output" == *"two-repos-native"*"9 known"* && "$output" == *"two-repos-16x9"*"3 known"* ]]
-  [[ "$output" == *"two-repos-narrow"*"4 known"* && "$output" == *"six-repos"*"3 known"* ]]
-  [ "$(grep -c 'known (#29)' <<< "$output")" -eq 31 ]
+  [[ "$output" == *"two-repos-native"*"5 known"* && "$output" == *"two-repos-16x9"*"2 known"* ]]
+  [[ "$output" == *"two-repos-narrow"*"2 known"* && "$output" == *"six-repos"*"1 known"* ]]
+  [ "$(grep -c 'known (#29)' <<< "$output")" -eq 22 ]
   [ "$(grep -c 'known (#206)' <<< "$output")" -eq 6 ]
+}
+
+@test "a tag that lies on a bottom-row room's sign is reported" {
+  copy_mod
+  sed -i 's/avoid: bounds ? undefined : bottomSigns/avoid: undefined/' "$MOD/main.js"
+  grep -q 'avoid: undefined' "$MOD/main.js"
+  run node "$TOOL/run.mjs" --mod "$MOD" --case two-repos-native
+  [ "$status" -eq 1 ]
+  [[ "$output" == *" y: office"* ]]
 }
 
 @test "a tag above someone at a top desk that rises over its room's sign is reported" {

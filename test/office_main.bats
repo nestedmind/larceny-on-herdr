@@ -2372,6 +2372,59 @@ console.log(seen, ups > 0, bad.join(" ") || "clear");'
   [ "$output" = "16 true clear" ]
 }
 
+# ---------- the bottom row's signs (#223) ----------
+
+@test "with 1, 2, 3 and 5 repos on a narrow and a wide pane, every bottom-row room's name is a sign centred at its bottom and inside it" {
+  run office_js "$LABELS"'
+const bad = [];
+let seen = 0;
+each([["api"], ["api", "web"], ["api", "web", "app"], ["api", "web", "app", "docs", "infra"]], () => [T("scofield", "coordinator", "")], (root, L, k, at) => {
+  const ys = new Set();
+  for (const r of L.rooms.filter((q) => q.row === "bottom")) {
+    const text = r.label.toUpperCase();
+    const found = all(root.node).filter((q) => q.kids.includes(text));
+    if (found.length !== 1) { bad.push(at + ":" + r.key + ":" + found.length + "-signs"); continue; }
+    const pill = pillBox(found[0], text);
+    ys.add(pill.y1.toFixed(2));
+    if (Math.abs((pill.x0 + pill.x1) / 2 - (r.x + r.w / 2) * k) > 0.01) bad.push(at + ":" + r.key + ":off-centre");
+    if (pill.x0 < r.x * k - 0.01 || pill.x1 > (r.x + r.w) * k + 0.01 || pill.y0 < r.y * k || pill.y1 > (r.y + r.h) * k) bad.push(at + ":" + r.key + ":outside");
+    // At the bottom: the mirror of the top row, its lower edge 3 units above the floor'"'"'s bottom.
+    if (Math.abs(pill.y1 - (r.y + r.h - 3) * k) > 0.01) bad.push(at + ":" + r.key + ":not-at-bottom");
+    seen++;
+  }
+  if (ys.size !== 1) bad.push(at + ":signs-at-different-heights");
+});
+console.log(seen, bad.join(" ") || "centred");'
+  [ "$status" -eq 0 ]
+  [ "$output" = "$((16 * 5)) centred" ]
+}
+
+@test "with people at every bottom-row spot, no tag covers a sign" {
+  run office_js "$LABELS$SIGNS"'
+const bad = [];
+let seen = 0, tags = 0;
+const rooms = [["kitchen", 6], ["lounge", 8], ["rest", 4], ["pong", 4]];
+const crewOf = () => [T("scofield", "coordinator", ""), ...rooms.flatMap(([room, n]) => Array.from({ length: n }, (_, i) => ({ ...T(room + i, "coder", "", { place: room }), status: "idle" })))];
+const bottomSigns = (root, L) => L.rooms.filter((r) => r.row === "bottom").map((r) => ({ id: r.key, ...pillBox(all(root.node).find((q) => q.kids.includes(r.label.toUpperCase())), r.label.toUpperCase()) }));
+each([["api"], ["api", "web"], ["api", "web", "app"], ["api", "web", "app", "docs", "infra"]], crewOf, (root, L, k, at) => {
+  const signs = bottomSigns(root, L), boxes = tagBoxes(root, L, k);
+  const rooms = new Set();
+  for (const a of boxes) {
+    const p = L.people.find((q) => q.id === a.id);
+    if (!["kitchen", "lounge", "pong", "rest"].includes(p.place) && p.id !== "matt") continue;
+    rooms.add(p.place);
+    tags++;
+    for (const s of signs) if (over(a, s)) bad.push(at + ":" + a.id + ":" + p.place + ":sign-" + s.id);
+    if (a.y0 < -0.01 || a.x0 < -0.01 || a.x1 > L.W * k + 0.01) bad.push(at + ":" + a.id + ":off-floor");
+  }
+  if (rooms.size < 4) bad.push(at + ":only-" + [...rooms].join(","));
+  seen++;
+});
+console.log(seen, tags > 100, bad.join(" ") || "clear");'
+  [ "$status" -eq 0 ]
+  [ "$output" = "16 true clear" ]
+}
+
 # ---- voice: Read aloud, the speaking mark and the Voices screen (ticket #180) ----
 
 @test "the ping's voice and speaking lines are read, and the switch and Stop run loh in the agent's folder" {

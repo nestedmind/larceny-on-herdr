@@ -244,6 +244,14 @@ export const CHECKS = {
       const size = Math.max(7, Math.max(8, Math.min(11, 5 * k)) - 1);
       items.push({ p, t, d, w, h, held, up: sideOf(p) === "n", under: desk ? 3 * k + size + 5 + 1 : 0 });
     }
+    // Another office rule (ticket #223, not the prototype's): no tag covers a bottom-row room's sign, which lies at the room's bottom
+    // middle, its lower edge 3 units above the floor's bottom and as high as its text. A tag that would goes to the other side of its person.
+    const size = Math.max(7, Math.max(8, Math.min(11, 5 * k)) - 1);
+    const signs = L.rooms.filter((q) => q.row === "bottom").map((q) => {
+      const full = q.label.length * size * 0.62 + 12, sw = Math.min(full, Math.max(0, q.w * k - 4));
+      return { x: (q.x + q.w / 2) * k - sw / 2, y: (q.y + q.h - 3) * k - (size + 5), w: sw, h: size + 5 };
+    });
+    const onSign = (x, y, a) => signs.some((s) => x < s.x + s.w && s.x < x + a.w && y < s.y + s.h && s.y < y + a.h);
     // The prototype's own rules, in its units (u = px a unit here): a 0.6 unit gap, the tag kept 2 units inside the
     // floor's edges, and pulled back inside the bottom edge. One rule here is the office's and not the prototype's,
     // `held` above (ticket #202): it is part of the office's design for the narrow rooms, so it is not listed as a
@@ -260,8 +268,18 @@ export const CHECKS = {
       }
       y = Math.max(2 * k, y);
       if (a.up) y = Math.max(y, a.under);
-      placed.push({ x: x0, y, w: a.w, h: a.h });
       const left = a.held(Math.min(Math.max(a.d.x, a.w / 2 + 2 * k), fw - a.w / 2 - 2 * k) - a.w / 2);
+      // (Someone still walking has the tag just below them, wherever that is: the rule is for those at rest.)
+      if (!a.up && !r.walking.has(a.p.id) && onSign(left, y, a)) {
+        let alt = a.d.y - 10 * k - a.h;
+        for (let i = 0; i < 4; i++) {
+          const hit = placed.find((q) => x0 < q.x + q.w && q.x < x0 + a.w && alt < q.y + q.h && q.y < alt + a.h);
+          if (!hit) break;
+          alt = hit.y - a.h - 0.6 * k;
+        }
+        if (!onSign(left, alt, a)) y = Math.max(2 * k, alt);
+      }
+      placed.push({ x: x0, y, w: a.w, h: a.h });
       f.px("tags", a.p.id, "x", a.t.x, left);
       f.px("tags", a.p.id, "y", a.t.y, Math.min(y, r.floorBox.h - a.h - 2 * k));
     }
