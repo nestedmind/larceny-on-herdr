@@ -10,7 +10,7 @@ import { View, div, image } from "gpui-kit";
 import { v_flex, h_flex, h_resizable, resizable_panel } from "gpui-base";
 import { terminals, panes, run, exec, appHome, notify, props, theme, settings, layout, shared, setShared, openOverlay, closeOverlay, focused, window as appWindow } from "herdr";
 import { OFFICE_PING_MS, confettiPieces, pingCall, newToasts, toastStep, toastDismiss, toastPhase, TOAST_SLIDE_MS, seededRand, rallyOf, standLook, MATT_SEAT_HOLD, mattSeatedAt, restAt, screensSeen, snapStay, LIGHTS_KEY, LIGHTS_SEEN_KEY, lightsFrom, lightsSignal, lightsValue, chimeSignal, chimeCall, chimePlayCall, cheerDone, PAD, TYPING_HOLD, aspectOf, doArgs, findNode as findNodeById, entryFor, floorKey, focusArrived, idleMinutesOf, mattTypingAt, newMemory, pickIdleMs, recoveryFor, chatGone, clampPanelW, crewOf, fullTerminalOverlay, termId, modNameOf, modScanCall, resolveModName, holdersAcquire, holdersRelease, panelWidthKey, PANEL_MIN, serialQueue, settingsCall, termHeld, fitScale, fullscreenPlan, restoreSteps, stageBg, layoutCrew, legsOf, prsCall, PRS_EVERY_MS, REPOS_EVERY_MS, lockCall, nextGoal, officePane, pathTo, pickWorkspace, posAt, repoNames, reposCall, crewCall, namesOf, reactDirCall, reactDirOf, stackTags, stageSize, startCall, startPlan, unlockCall, walkChain, WALK_SPEED, workspaceDir, mattOutOf, backCall, hiddenAt, mattOutStep } from "./crew.js";
-import { BLOCKED, PAL, SLOTS, ball, confettiEls, dogEls, figureBox, floorLayer, floorSvg, floorSvgName, glow, hitBox, labels, laptopEl, mover, nightLayers, personEls, Layer } from "./draw.js";
+import { BLOCKED, PAL, SLOTS, ball, confettiEls, dogEls, figureBox, floorLayer, floorSvg, floorSvgName, glow, hitBox, labels, laptopEl, mover, nightLayers, personEls, placeLaptops, Layer } from "./draw.js";
 import { imagePath } from "./photos.js";
 import * as fs from "fs/promises";
 import { Panel } from "./panel.js";
@@ -1149,10 +1149,10 @@ export default class CrewOffice extends View {
     const looks = new Map(L.people.map((p) => [p.id, standLook(this.looks.get(p.id), p, mo.get(p.id).rest, mo.get(p.id).walking)]));
     this.looks = looks;
     // The meeting room's laptops lie on the table before their owners' chairs, lit while the owner is at rest there.
-    const laptops = L.people.filter((p) => looks.get(p.id).laptop).map((p) => {
+    const laptops = placeLaptops(L, L.people.filter((p) => looks.get(p.id).laptop).map((p) => {
       const m = mo.get(p.id);
       return { id: p.id, x: m.x, y: m.y, face: looks.get(p.id).lapFace, lit: m.rest };
-    });
+    }));
     const rally = rallyOf(L.people.map((p) => ({ look: looks.get(p.id), walking: mo.get(p.id).walking })));
     // People, back to front: sorted by y each render.
     const order = [...L.people].sort((a, b) => mo.get(a.id).y - mo.get(b.id).y);
@@ -1201,7 +1201,7 @@ export default class CrewOffice extends View {
     let nightEls = [];
     if (!this.lights) {
       const bright = laptops.filter((lap) => lap.lit);
-      const nkey = `${key}|${lit.map(([d, s]) => `${d.cx},${d.y},${s}`).join(";")}|${bright.map((lap) => `${lap.x},${lap.y},${lap.face}`).join(";")}`;
+      const nkey = `${key}|${lit.map(([d, s]) => `${d.cx},${d.y},${s}`).join(";")}|${bright.map((lap) => `${lap.x},${lap.y},${lap.face},${lap.slide || 0}`).join(";")}`;
       if (!this.night || this.night.key !== nkey) this.night = { key: nkey, layers: nightLayers(L, lit, bright) };
       let budget = BUILD_MS;
       for (const layer of this.night.layers) {

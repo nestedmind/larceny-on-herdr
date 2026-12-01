@@ -215,3 +215,68 @@ console.log("[" + pools([{ x: t.x - 5, y: t.y + 10, face: "e", lit: false }]) + 
   [ "${lines[3]}" = "31,31.7,12,0f 31,31.7,8,1a 31,31.7,5,29" ]
   [ "${lines[4]}" = "[] true" ]
 }
+
+# Boxes round placed laptops, for the sliding rule. There are only ever two: the advisor's and the teacher's.
+BOXES='
+const box = (w, lap) => { const s = draw.laptopShapes(w, { ...lap, lit: true }); const x0 = Math.min(...s.map((q) => q.x)), y0 = Math.min(...s.map((q) => q.y)); return { x0, y0, x1: Math.max(...s.map((q) => q.x + q.w)), y1: Math.max(...s.map((q) => q.y + q.h)) }; };
+const over = (a, b) => a.x0 < b.x1 - 1e-6 && b.x0 < a.x1 - 1e-6 && a.y0 < b.y1 - 1e-6 && b.y0 < a.y1 - 1e-6;
+const side = (l) => l.face === "e" || l.face === "w";
+const r = (v) => +v.toFixed(2);
+'
+
+@test "for any two meeting chairs, a side laptop stays put and a top or bottom one that would overlap it slides towards the middle until 1 unit clear" {
+  run draw_js "$BOXES"'
+const out = [];
+for (const aspect of [0, 1, 3]) {
+  const w = crew.worldFor(["api", "web"], aspect), t = w.meetTable;
+  const chairs = [...w.meetingSpots, w.meetSeats.yoda, w.meetSeats.sara].map((c) => ({ x: c.x, y: c.y, face: c.face }));
+  let slid = 0, bad = 0;
+  for (let i = 0; i < 8; i++) for (let j = 0; j < 8; j++) {
+    if (i === j) continue;
+    const raw = [chairs[i], chairs[j]], placed = draw.placeLaptops(w, raw);
+    const was = raw.map((l) => box(w, l)), now = placed.map((l) => box(w, l));
+    if (over(now[0], now[1])) bad++;
+    for (let n = 0; n < 2; n++) {
+      const a = was[n], b = now[n], o = now[1 - n];
+      const same = r(a.x0) === r(b.x0) && r(a.y0) === r(b.y0);
+      // Never shrunk, and never moved off its own edge of the table.
+      if (r(a.x1 - a.x0) !== r(b.x1 - b.x0) || r(a.y1 - a.y0) !== r(b.y1 - b.y0) || r(a.y0) !== r(b.y0)) bad++;
+      const should = !side(raw[n]) && over(a, was[1 - n]);
+      if (!should) { if (!same) bad++; continue; }
+      slid++;
+      const towards = Math.sign(t.x + t.w / 2 - (a.x0 + a.x1) / 2) === Math.sign(b.x0 - a.x0);
+      const clear = r(b.x0 > o.x0 ? b.x0 - o.x1 : o.x0 - b.x1);
+      if (!towards || clear !== 1 || b.x0 < t.x || b.x1 > t.x + t.w) bad++;
+    }
+  }
+  out.push(slid + ":" + bad);
+}
+console.log(out.join(" "));'
+  [ "$status" -eq 0 ]
+  # Four chair pairs overlap, each tried in both orders.
+  [ "$output" = "8:0 8:0 8:0" ]
+}
+
+@test "in the four-person meeting the bottom laptop slides clear of the side one" {
+  run draw_js "$BOXES"'
+const T = (name, role) => ({address: "t-" + name, name, state: "live", status: "idle", labels: {crew: "w", role, meeting: "1"}});
+const L = crew.layoutCrew(crew.crewOf([T("yoda", "advisor"), T("sara", "teacher"), T("scofield", "coordinator"), T("sheba", "coder")], "w"), ["api"]);
+const raw = L.people.filter((p) => p.laptop).map((p) => ({ id: p.id, x: p.x, y: p.y, face: p.face }));
+const was = raw.map((l) => box(L, l)), placed = draw.placeLaptops(L, raw), now = placed.map((l) => box(L, l));
+console.log(raw.map((l) => l.id + ":" + l.face).join(" "), over(was[0], was[1]), over(now[0], now[1]), r(now[0].x0 - was[0].x0), r(now[1].x0 - was[1].x0), r(now[0].x0 - now[1].x1));'
+  [ "$status" -eq 0 ]
+  [ "$output" = "yoda:w sara:n true false 0 -9.4 1" ]
+}
+
+@test "the night pool of a slid laptop slides with it" {
+  run draw_js '
+const w = crew.worldFor(["api"]), t = w.meetTable;
+const laps = draw.placeLaptops(w, [{ x: t.x + 45, y: t.y + 26, face: "w", lit: false }, { x: t.x + 31, y: t.y + 46, face: "n", lit: true }]);
+const pool = draw.nightLayers(w, [], laps)[1].ops.find((o) => o.fill === draw.PAL.work + "0f");
+const xs = pool.cmds.filter((c) => c.length > 1).map((c) => c[1]);
+const shapes = draw.laptopShapes(w, laps[1]);
+console.log(+((Math.min(...xs) + Math.max(...xs)) / 2 - t.x).toFixed(2), +(shapes[0].x + shapes[0].w / 2 - t.x).toFixed(2));'
+  [ "$status" -eq 0 ]
+  # The deck's middle and the pool's centre, from the table's left edge.
+  [ "$output" = "21.6 21.6" ]
+}
