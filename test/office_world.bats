@@ -26,7 +26,7 @@ const inRoom = (r, p) => p.x >= r.x && p.x <= r.x + r.w && p.y >= r.y && p.y <= 
 const L = crew.layoutCrew([], ["api", "web"]);
 console.log(L.W, L.H, L.rooms.map((r) => r.kind + ":" + r.x + "," + r.y + "," + r.w + "," + r.h).join(" "));'
   [ "$status" -eq 0 ]
-  [ "$output" = "480 288 repo:0,0,150,120 repo:150,0,150,120 leads:300,0,90,120 meet:390,0,90,120 matt:0,160,96,128 kitchen:96,160,100,128 lounge:196,160,104,128 pong:300,160,96,128 rest:396,160,84,128" ]
+  [ "$output" = "480 288 repo:0,0,110,120 repo:110,0,110,120 leads:220,0,150,120 meet:370,0,110,120 matt:0,160,96,128 kitchen:96,160,100,128 lounge:196,160,104,128 pong:300,160,96,128 rest:396,160,84,128" ]
 }
 
 @test "a third repo widens the floor, and the extra width is shared by the rooms of the bottom row" {
@@ -35,7 +35,7 @@ const L = crew.layoutCrew([], ["api", "web", "docs"]);
 const at = (k) => room(L, k);
 console.log(L.W, at("leads").x, at("meet").x, at("kitchen").x, at("lounge").w, at("pong").x, at("rest").x + at("rest").w);'
   [ "$status" -eq 0 ]
-  [ "$output" = "630 450 540 126 134 390 630" ]
+  [ "$output" = "510 270 420 102 110 318 510" ]
 }
 
 @test "each repo room has the prototype's pod of four desks" {
@@ -44,7 +44,7 @@ const L = crew.layoutCrew([], ["api", "web"]);
 const d = L.desks.filter((x) => x.room === "repo:api");
 console.log(d.map((x) => [x.x, x.y, x.w, x.h, x.side, x.seat.x, x.seat.y].join(",")).join(" "));'
   [ "$status" -eq 0 ]
-  [ "$output" = "46,42,28,16,n,60,36 76,42,28,16,n,90,36 46,58,28,16,s,60,80 76,58,28,16,s,90,80" ]
+  [ "$output" = "26,42,28,16,n,40,36 56,42,28,16,n,70,36 26,58,28,16,s,40,80 56,58,28,16,s,70,80" ]
 }
 
 @test "the leads room has a pod of four desks, Opemipo and Maya on top, Scofield and Amy below, and Matt has his own" {
@@ -53,7 +53,7 @@ const L = crew.layoutCrew([], ["api", "web"]);
 const d = (k) => L.desks.find((x) => x.key === k);
 console.log(["opemipo", "maya", "scofield", "amy"].map((k) => [d(k).room, d(k).cx, d(k).y, d(k).w, d(k).side, d(k).seat.x, d(k).seat.y].join(",")).join(" "), L.mattDesk.seat.x, L.mattDesk.seat.y, L.mattDesk.w);'
   [ "$status" -eq 0 ]
-  [ "$output" = "leads,330,42,28,n,330,36 leads,360,42,28,n,360,36 leads,330,58,28,s,330,80 leads,360,58,28,s,360,80 36 216 46" ]
+  [ "$output" = "leads,280,42,28,n,280,36 leads,310,42,28,n,310,36 leads,280,58,28,s,280,80 leads,310,58,28,s,310,80 36 216 46" ]
 }
 
 @test "the leads room's pod has the same shape as a repo room's, and its desk keys are the people's" {
@@ -133,7 +133,7 @@ const seat = (id) => P(L, id).desk + "@" + P(L, id).x + "," + P(L, id).y + P(L, 
 const apiDesks = L.people.filter((p) => p.desk && p.desk.startsWith("repo:api")).length;
 console.log(seat("maya"), seat("opemipo"), apiDesks);'
   [ "$status" -eq 0 ]
-  [ "$output" = "maya@360,36s opemipo@330,36s 4" ]
+  [ "$output" = "maya@310,36s opemipo@280,36s 4" ]
 }
 
 @test "a fifth coder in a repo with no free desk waits in the lounge" {
@@ -152,7 +152,7 @@ const L = lay([T("yoda", "idle", {role: "advisor"}), T("sara", "working", {role:
 const f = (id) => { const p = P(L, id); return [p.place, p.x, p.y, p.face].join(","); };
 console.log(f("yoda"), f("sara"), f("scofield"), f("amy"));'
   [ "$status" -eq 0 ]
-  [ "$output" = "meeting,410,50,e meeting,460,50,w desk,330,80,n desk,360,80,n" ]
+  [ "$output" = "meeting,400,50,e meeting,450,50,w desk,280,80,n desk,310,80,n" ]
 }
 
 @test "Scofield and Amy stay at their desks when idle or done, with a dark screen" {
@@ -268,7 +268,7 @@ const lane = crew.laneFor("sucre");
 const pts = crew.pathTo(L, "sucre", {x: 60, y: 80}, {x: 232, y: 250});
 console.log(JSON.stringify(pts), lane >= 134 && lane <= 146);'
   [ "$status" -eq 0 ]
-  [[ "$output" == '[{"x":75,"y":110},{"x":75,"y":'*'},{"x":284,"y":'*'},{"x":284,"y":170},{"x":232,"y":250}] true' ]]
+  [[ "$output" == '[{"x":55,"y":110},{"x":55,"y":'*'},{"x":284,"y":'*'},{"x":284,"y":170},{"x":232,"y":250}] true' ]]
 }
 
 @test "the lane depends on the person, so two walkers do not overlap" {
@@ -455,8 +455,8 @@ const out = (a, b) => JSON.stringify(crew.pathTo(L, "x", a.seat, b));
 console.log(out(o, {x: 232, y: 250}).slice(0, 61));
 console.log(out(m, {x: 232, y: 250}).slice(0, 61));'
   [ "$status" -eq 0 ]
-  [ "${lines[0]}" = '[{"x":309,"y":36},{"x":309,"y":92},{"x":345,"y":110},{"x":345' ]
-  [ "${lines[1]}" = '[{"x":381,"y":36},{"x":381,"y":92},{"x":345,"y":110},{"x":345' ]
+  [ "${lines[0]}" = '[{"x":259,"y":36},{"x":259,"y":92},{"x":295,"y":110},{"x":295' ]
+  [ "${lines[1]}" = '[{"x":331,"y":36},{"x":331,"y":92},{"x":295,"y":110},{"x":295' ]
 }
 
 @test "a walk to a top-row seat comes in by the outer aisle, and one to a bottom-row seat does not" {
@@ -468,8 +468,8 @@ const p = crew.pathTo(L, "x", from, d("opemipo").seat), q = crew.pathTo(L, "x", 
 console.log(JSON.stringify(p.slice(-4)));
 console.log(JSON.stringify(q.slice(-2)));'
   [ "$status" -eq 0 ]
-  [ "${lines[0]}" = '[{"x":345,"y":110},{"x":309,"y":92},{"x":309,"y":36},{"x":330,"y":36}]' ]
-  [ "${lines[1]}" = '[{"x":345,"y":110},{"x":330,"y":80}]' ]
+  [ "${lines[0]}" = '[{"x":295,"y":110},{"x":259,"y":92},{"x":259,"y":36},{"x":280,"y":36}]' ]
+  [ "${lines[1]}" = '[{"x":295,"y":110},{"x":280,"y":80}]' ]
 }
 
 @test "no walk to or from any pod seat crosses a desk, in the leads room and in a repo room" {

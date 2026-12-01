@@ -84,8 +84,8 @@ console.log(w.rooms.find((r) => r.kind === "matt").label, "|", w.rooms.find((r) 
 const d = crew.worldFor(["api"]);
 console.log(d.rooms.find((r) => r.kind === "matt").label, "|", d.rooms.find((r) => r.kind === "leads").label);'
   [ "$status" -eq 0 ]
-  [ "${lines[0]}" = "Dana | Mia · Rex" ]
-  [ "${lines[1]}" = "Owner | Scofield · Amy" ]
+  [ "${lines[0]}" = "Dana | leads" ]
+  [ "${lines[1]}" = "Owner | leads" ]
 }
 
 @test "the chat speaker label and the lock row use the owner's name" {
