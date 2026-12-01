@@ -1983,21 +1983,24 @@ console.log(seated, pools(), laps(render()));'
   [ "$output" = "1 0 -" ]
 }
 
-@test "the office draws the laptops of a four-person meeting 1 unit apart, and the bottom one goes back once the side owner walks off" {
+@test "the office draws the laptops of a four-person meeting 1 unit apart, and the side one goes back once the bottom owner walks off" {
   run office_js "$LAPTOP"'
 terms().splice(0, terms().length, ...[["yoda", "advisor"], ["sara", "teacher"], ["scofield", "coordinator"], ["sheba", "coder"]].map(([n, role]) => ({ address: "t" + n, name: n, state: "live", agent: "claude", status: "idle", labels: { crew: "sandbox", role, meeting: "1" } })));
 office.repos = ["api"];
 sitDown(); let root = render();
 const k = () => find(root, "floor").props.w[0] / office.layoutNow.W;
-const box = (name) => { const p = find(root, "laptop-" + name).kids[0].node.props; return { x0: p.left[0] / k(), x1: (p.left[0] + p.w[0]) / k() }; };
+const box = (name) => { const p = find(root, "laptop-" + name).kids[0].node.props; return { x0: p.left[0] / k(), x1: (p.left[0] + p.w[0]) / k(), y0: p.top[0] / k(), y1: (p.top[0] + p.h[0]) / k() }; };
 const who = (id) => office.layoutNow.people.find((p) => p.id === id);
 const faces = who("yoda").face + who("sara").face;
-const gap = (box("yoda").x0 - box("sara").x1).toFixed(2);
-const offCentre = () => ((box("sara").x0 + box("sara").x1) / 2 - office.walks.get("sara").at.x).toFixed(2);
-const slid = offCentre();
-delete yoda().labels.meeting; yoda().labels.place = "lounge";
+const gap = (box("sara").y0 - box("yoda").y1).toFixed(2);
+// How far each laptop lies from the middle of its owner, along its own edge of the table.
+const yodaOff = () => ((box("yoda").y0 + box("yoda").y1) / 2 - office.walks.get("yoda").at.y).toFixed(2);
+const saraOff = ((box("sara").x0 + box("sara").x1) / 2 - office.walks.get("sara").at.x).toFixed(2);
+const slid = yodaOff();
+const sara = terms().find((t) => t.name === "sara");
+delete sara.labels.meeting; sara.labels.place = "lounge";
 render(); later(3000); render(); later(100); root = render();
-console.log(faces, gap, slid, laps(root), offCentre());'
+console.log(faces, gap, saraOff, slid, laps(root), yodaOff());'
   [ "$status" -eq 0 ]
-  [ "$output" = "wn 1.00 -9.40 laptop-sara 0.00" ]
+  [ "$output" = "wn 1.00 0.00 -3.40 laptop-yoda 0.00" ]
 }

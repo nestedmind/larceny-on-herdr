@@ -623,8 +623,8 @@ export function laptopShapes(world, { x, y, face, lit, slide = 0 }) {
   const u0 = laptopInset(t, { x, y, face });
   // A box `du` deep, `u` into the table from the edge in front of the person, `dv` along the edge, `v` from their middle.
   const box = (u, du, v, dv, r, fill) => {
-    if (face === "e" || face === "w") return { x: face === "e" ? t.x + u : t.x + t.w - u - du, y: y + v, w: du, h: dv, r, fill };
-    return { x: x + slide + v, y: face === "s" ? t.y + u : t.y + t.h - u - du, w: dv, h: du, r, fill };
+    if (face === "e" || face === "w") return { x: face === "e" ? t.x + u : t.x + t.w - u - du, y: y + slide + v, w: du, h: dv, r, fill };
+    return { x: x + v, y: face === "s" ? t.y + u : t.y + t.h - u - du, w: dv, h: du, r, fill };
   };
   const keys = [0, 1, 2].map((i) => box(u0 + 2 + i * 0.8, 0.55, -3.5, 7, 0.2, PAL.laptopKey));
   return [
@@ -645,20 +645,21 @@ function boundsOf(shapes) {
 }
 
 /**
- * The laptops as they lie together: one at a side chair stays put, and one at a top or bottom chair that would overlap it
- * slides along its edge, towards the middle of the table, until they are 1 unit apart (`slide`, in world units along x).
- * Two top or bottom ones never overlap each other. With only the advisor's and the teacher's, one slide is always enough.
+ * The laptops as they lie together: one at a top or bottom chair never moves, and one at a side chair that would overlap it
+ * slides along its edge, away from the corner they share and towards the middle of that edge, until they are 1 unit apart,
+ * by 6 at most (`slide`, in world units along y). With only the advisor's and the teacher's, one slide is always enough.
  */
 export function placeLaptops(world, laps) {
   const t = world.meetTable;
   const isSide = (l) => l.face === "e" || l.face === "w";
-  const sides = laps.filter(isSide).map((l) => boundsOf(laptopShapes(world, l)));
+  const fixed = laps.filter((l) => !isSide(l)).map((l) => boundsOf(laptopShapes(world, l)));
   return laps.map((l) => {
-    if (isSide(l)) return l;
+    if (!isSide(l)) return l;
     const b = boundsOf(laptopShapes(world, l));
-    const o = sides.find((s) => s.x0 < b.x1 && b.x0 < s.x1 && s.y0 < b.y1 && b.y0 < s.y1);
+    const o = fixed.find((f) => f.x0 < b.x1 && b.x0 < f.x1 && f.y0 < b.y1 && b.y0 < f.y1);
     if (!o) return l;
-    return { ...l, slide: l.x < t.x + t.w / 2 ? o.x1 + 1 - b.x0 : o.x0 - 1 - b.x1 };
+    const down = l.y < t.y + t.h / 2;
+    return { ...l, slide: (down ? 1 : -1) * Math.min(6, down ? o.y1 + 1 - b.y0 : b.y1 - (o.y0 - 1)) };
   });
 }
 
@@ -916,8 +917,8 @@ export function nightLayers(world, lit, laptops = []) {
     // Centred 3.4 units past the near edge of the deck.
     const t = world.meetTable;
     const u = laptopInset(t, lap) + 3.4;
-    const cx = lap.face === "e" ? t.x + u : lap.face === "w" ? t.x + t.w - u : lap.x + (lap.slide || 0);
-    const cy = lap.face === "s" ? t.y + u : lap.face === "n" ? t.y + t.h - u : lap.y;
+    const cx = lap.face === "e" ? t.x + u : lap.face === "w" ? t.x + t.w - u : lap.x;
+    const cy = lap.face === "s" ? t.y + u : lap.face === "n" ? t.y + t.h - u : lap.y + (lap.slide || 0);
     [[12, "0f"], [8, "1a"], [5, "29"]].forEach(([r, al]) => pools.circ(cx, cy, r, PAL.work + al));
   }
   const ws = wallScreen(world);

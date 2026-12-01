@@ -224,7 +224,7 @@ const side = (l) => l.face === "e" || l.face === "w";
 const r = (v) => +v.toFixed(2);
 '
 
-@test "for any two meeting chairs, a side laptop stays put and a top or bottom one that would overlap it slides towards the middle until 1 unit clear" {
+@test "for any two meeting chairs, a top or bottom laptop never moves and a side one that would overlap it slides along its edge towards the middle until 1 unit clear" {
   run draw_js "$BOXES"'
 const out = [];
 for (const aspect of [0, 1, 3]) {
@@ -240,13 +240,13 @@ for (const aspect of [0, 1, 3]) {
       const a = was[n], b = now[n], o = now[1 - n];
       const same = r(a.x0) === r(b.x0) && r(a.y0) === r(b.y0);
       // Never shrunk, and never moved off its own edge of the table.
-      if (r(a.x1 - a.x0) !== r(b.x1 - b.x0) || r(a.y1 - a.y0) !== r(b.y1 - b.y0) || r(a.y0) !== r(b.y0)) bad++;
-      const should = !side(raw[n]) && over(a, was[1 - n]);
+      if (r(a.x1 - a.x0) !== r(b.x1 - b.x0) || r(a.y1 - a.y0) !== r(b.y1 - b.y0) || r(a.x0) !== r(b.x0)) bad++;
+      const should = side(raw[n]) && over(a, was[1 - n]);
       if (!should) { if (!same) bad++; continue; }
       slid++;
-      const towards = Math.sign(t.x + t.w / 2 - (a.x0 + a.x1) / 2) === Math.sign(b.x0 - a.x0);
-      const clear = r(b.x0 > o.x0 ? b.x0 - o.x1 : o.x0 - b.x1);
-      if (!towards || clear !== 1 || b.x0 < t.x || b.x1 > t.x + t.w) bad++;
+      const towards = Math.sign(t.y + t.h / 2 - (a.y0 + a.y1) / 2) === Math.sign(b.y0 - a.y0);
+      const clear = r(b.y0 > o.y0 ? b.y0 - o.y1 : o.y0 - b.y1);
+      if (!towards || clear !== 1 || Math.abs(b.y0 - a.y0) > 6 || b.y0 < t.y || b.y1 > t.y + t.h) bad++;
     }
   }
   out.push(slid + ":" + bad);
@@ -257,26 +257,37 @@ console.log(out.join(" "));'
   [ "$output" = "8:0 8:0 8:0" ]
 }
 
-@test "in the four-person meeting the bottom laptop slides clear of the side one" {
+@test "in the four-person meeting the side laptop slides up, clear of the bottom one, which stays" {
   run draw_js "$BOXES"'
 const T = (name, role) => ({address: "t-" + name, name, state: "live", status: "idle", labels: {crew: "w", role, meeting: "1"}});
 const L = crew.layoutCrew(crew.crewOf([T("yoda", "advisor"), T("sara", "teacher"), T("scofield", "coordinator"), T("sheba", "coder")], "w"), ["api"]);
 const raw = L.people.filter((p) => p.laptop).map((p) => ({ id: p.id, x: p.x, y: p.y, face: p.face }));
 const was = raw.map((l) => box(L, l)), placed = draw.placeLaptops(L, raw), now = placed.map((l) => box(L, l));
-console.log(raw.map((l) => l.id + ":" + l.face).join(" "), over(was[0], was[1]), over(now[0], now[1]), r(now[0].x0 - was[0].x0), r(now[1].x0 - was[1].x0), r(now[0].x0 - now[1].x1));'
+const moved = (i) => [r(now[i].x0 - was[i].x0), r(now[i].y0 - was[i].y0)].join(",");
+console.log(raw.map((l) => l.id + ":" + l.face).join(" "), over(was[0], was[1]), over(now[0], now[1]), moved(0), moved(1), r(now[1].y0 - now[0].y1));'
   [ "$status" -eq 0 ]
-  [ "$output" = "yoda:w sara:n true false 0 -9.4 1" ]
+  [ "$output" = "yoda:w sara:n true false 0,-3.4 0,0 1" ]
+}
+
+@test "a side laptop by a top chair slides down, and no side laptop slides further than 6" {
+  run draw_js '
+const W = { meetTable: { x: 100, y: 40, w: 40, h: 36 } };
+const slideOf = (top) => +(draw.placeLaptops(W, [{ x: 95, y: 50, face: "e", lit: true }, top])[0].slide || 0).toFixed(2);
+// A top chair as the office has it (8 from the table), then one close enough that its laptop lies much deeper.
+console.log(slideOf({ x: 109, y: 32, face: "s", lit: true }), slideOf({ x: 109, y: 35, face: "s", lit: true }));'
+  [ "$status" -eq 0 ]
+  [ "$output" = "5.4 6" ]
 }
 
 @test "the night pool of a slid laptop slides with it" {
   run draw_js '
 const w = crew.worldFor(["api"]), t = w.meetTable;
-const laps = draw.placeLaptops(w, [{ x: t.x + 45, y: t.y + 26, face: "w", lit: false }, { x: t.x + 31, y: t.y + 46, face: "n", lit: true }]);
+const laps = draw.placeLaptops(w, [{ x: t.x + 45, y: t.y + 26, face: "w", lit: true }, { x: t.x + 31, y: t.y + 46, face: "n", lit: false }]);
 const pool = draw.nightLayers(w, [], laps)[1].ops.find((o) => o.fill === draw.PAL.work + "0f");
-const xs = pool.cmds.filter((c) => c.length > 1).map((c) => c[1]);
-const shapes = draw.laptopShapes(w, laps[1]);
-console.log(+((Math.min(...xs) + Math.max(...xs)) / 2 - t.x).toFixed(2), +(shapes[0].x + shapes[0].w / 2 - t.x).toFixed(2));'
+const ys = pool.cmds.filter((c) => c.length > 1).map((c) => c[2]);
+const shapes = draw.laptopShapes(w, laps[0]);
+console.log(+((Math.min(...ys) + Math.max(...ys)) / 2 - t.y).toFixed(2), +(shapes[0].y + shapes[0].h / 2 - t.y).toFixed(2));'
   [ "$status" -eq 0 ]
-  # The deck's middle and the pool's centre, from the table's left edge.
-  [ "$output" = "21.6 21.6" ]
+  # The pool's centre and the deck's middle, down from the table's top edge: 26 less the slide of 3.4.
+  [ "$output" = "22.6 22.6" ]
 }
