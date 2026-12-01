@@ -2022,7 +2022,10 @@ const two = [T("scofield", "coordinator", "api", { ...M, matt: "out" }), ...["am
 for (const crewNow of [sara, two]) for (const [w, h] of [[976, 592], [1296, 738], [1990, 1000]]) console.log(check(crewNow, w, h));
 // Six repos: the rooms have no spare width, so the top left chair is close under the label.
 const six = sara.concat(["web", "app", "docs", "infra", "tools", "api"].map((r, i) => T("zed" + i, "coder", r)));
-for (const [w, h] of [[1700, 800], [2400, 900]]) console.log(check(six, w, h));'
+for (const [w, h] of [[1700, 800], [2400, 900]]) console.log(check(six, w, h));
+// Two repos at 976 by 592: the meeting room is too narrow for two tags side by side, so one has to leave it rather than
+// lie on the other.
+console.log(check(two.concat(T("zed", "coder", "web")), 976, 592));'
   [ "$status" -eq 0 ]
   [ "${lines[0]}" = "matt+sara clear" ]
   [ "${lines[1]}" = "matt+sara clear" ]
@@ -2032,6 +2035,7 @@ for (const [w, h] of [[1700, 800], [2400, 900]]) console.log(check(six, w, h));'
   [[ "${lines[5]}" == *"+"*" clear" ]]
   [ "${lines[6]}" = "matt+sara clear" ]
   [ "${lines[7]}" = "matt+sara clear" ]
+  [ "${lines[8]}" = "scofield+sucre clear" ]
 }
 
 @test "a top-row meeting tag stays off the wall screen where there is room beside it" {
@@ -2059,6 +2063,31 @@ for (const crewNow of [sara, two]) console.log(check(crewNow, 1990, 1000));'
   [ "$status" -eq 0 ]
   [ "${lines[0]}" = "matt+sara clear" ]
   [ "${lines[1]}" = "scofield+sucre clear" ]
+}
+
+@test "raised tags stay in the meeting room at 976 by 592, covering the wall screen rather than leaving" {
+  run office_js '
+const crew = await import("./crew.mjs");
+const T = (name, role, repo, extra = {}) => ({ address: "t" + name, name, state: "live", agent: "claude", status: "working", labels: { crew: "sandbox", role, task: repo ? repo + "#190" : "", ...extra } });
+const check = (terminals, w, h) => {
+  globalThis.TERMS = terminals; fresh(); office.size = { width: w, height: h };
+  let root; for (let i = 0; i < 60; i++) { later(3000); root = render(); timers.filter((t) => !t.cancelled).forEach((t) => { t.cancelled = true; t.fn({ notify() {} }); }); }
+  const L = office.layoutNow, k = crew.fitScale(office.size, L).k, meet = L.rooms.find((r) => r.kind === "meet");
+  const ups = L.people.filter((p) => p.place === "meeting" && p.face === "s").map((p) => {
+    const n = find(root, p.agent ? "tag-" + p.agent.address : "tag-" + p.id);
+    const x0 = p.x * k + n.props.left[0], x1 = x0 + (p.agent ? n.props.w[0] : p.name.length * 6.4 + 26);
+    return { id: p.id, out: x0 < meet.x * k || x1 > (meet.x + meet.w) * k + 0.01 };
+  });
+  return ups.map((u) => u.id).sort().join("+") + " " + (ups.filter((u) => u.out).map((u) => u.id + ":outside").join(",") || "inside");
+};
+const M = { meeting: "1" };
+// A coder at a desk gives the office its repo room, which leaves the meeting room 280 px wide at this size.
+const repo = T("zed", "coder", "api");
+console.log(check([T("scofield", "coordinator", ""), T("sara", "teacher", "api", M), repo], 976, 592));
+console.log(check([T("scofield", "coordinator", "api", { ...M, matt: "out" }), ...["amy", "sheba", "sucre", "whip"].map((n) => T(n, n === "amy" ? "reviewer" : "coder", "api", M))], 976, 592));'
+  [ "$status" -eq 0 ]
+  [ "${lines[0]}" = "matt+sara inside" ]
+  [ "${lines[1]}" = "scofield+sucre inside" ]
 }
 
 @test "the laptop is drawn under the people, and with the lights off drawn again over the night" {

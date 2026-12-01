@@ -426,8 +426,21 @@ console.log(two(60));
 console.log(two(30));
 // A block over the left of the tag: it goes just right of it. Without bounds the block is not looked at.
 const one = (extra) => { const r = crew.stackTags([{id: "a", x: 20, y: 30, w: 100, h: 39, up: true, ...extra}], [{x: 10, y: 40, w: 55, h: 14}]); return r.x.get("a") + "," + r.get("a"); };
-console.log(one({bounds}), one({}));'
+console.log(one({bounds}), one({}));
+// A soft block is kept off only where a place in bounds allows it. With none, the tag lies on it and stays where it
+// would be without it: here its own place, then stacked upwards.
+const soft = {x: 90, y: 0, w: 150, h: 200, soft: true};
+const hard = {x: 60, y: 70, w: 50, h: 14};
+const narrow = {top: 4, left: 90, right: 140};
+const at = (items, blocks) => { const r = crew.stackTags(items, blocks); return items.map((i) => r.x.get(i.id) + "," + r.get(i.id)).join(" "); };
+const tag = (id, y) => ({id, x: 100, y, w: 100, h: 39, up: true, bounds: narrow});
+console.log(at([tag("a", 60)], [hard, soft]));
+console.log(at([tag("a", 60), tag("b", 60)], [soft]));
+console.log(at([{...tag("a", 60), bounds}], [hard, soft]));'
   [ "$status" -eq 0 ]
+  [ "${lines[3]}" = "111,60" ]
+  [ "${lines[4]}" = "100,60 100,20" ]
+  [ "${lines[5]}" = "241,60" ]
   [ "${lines[0]}" = "100,60,175,20" ]
   [ "${lines[1]}" = "100,30,201,30" ]
   [ "${lines[2]}" = "66,30 20,30" ]
