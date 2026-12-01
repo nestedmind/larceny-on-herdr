@@ -267,13 +267,27 @@ class Crew:
     # The office's marks (`loh office-ping`): .loh/listening, "<name> <time>",
     # while a message is being heard, and .loh/thinking/<name>, <time>, from the
     # moment it is sent until the reply is read or the turn ends.
-    def listening(self, name):
-        """Mark who is being listened to; "" takes the mark down."""
+    def listening(self, name, outcome=""):
+        """Mark who is being listened to; "" takes the mark down. An outcome
+        ("sent" or "failed") is how it ended: the office tints the ear for a
+        few seconds, and then the mark no longer counts."""
         path = os.path.join(self.root, ".loh", "listening")
         if name:
-            self.write(path, "%s %d\n" % (name, time.time()))
+            self.write(path, ("%s %d %s\n" % (name, time.time(), outcome)).replace(" \n", "\n"))
         else:
             self.remove(path)
+
+    def listening_ends(self):
+        """The listener stops: a mark of a message still being heard goes, a
+        recorded outcome stays (the office shows it only while a listener lives,
+        and for a few seconds)."""
+        try:
+            with open(os.path.join(self.root, ".loh", "listening")) as f:
+                if len(f.read().split()) >= 3:
+                    return
+        except OSError:
+            return
+        self.listening("")
 
     def thinking(self, name, on):
         path = os.path.join(self.root, ".loh", "thinking", name)
@@ -303,11 +317,11 @@ class Crew:
 
     def missed(self, name):
         log("did not catch the message for " + name)
-        self.listening("")
+        self.listening(name, "failed")
         self.say_aloud("didn't catch that")
 
-    def not_sent(self, why):
-        self.listening("")
+    def not_sent(self, name, why):
+        self.listening(name, "failed")
         self.say_aloud(why)
 
     def deliver(self, name, message):
@@ -315,11 +329,11 @@ class Crew:
         info = self.json(["hc", "get", name, "--json"])
         if not info or info.get("state") != "live":
             log(name + " is not running")
-            self.not_sent(who + " isn't running")
+            self.not_sent(name, who + " isn't running")
             return
         if (info.get("labels") or {}).get("with_matt") == "1":
             log(name + " is with Matt in another window")
-            self.not_sent(who + " is with you in another window")
+            self.not_sent(name, who + " is with you in another window")
             return
         message = message[:1].upper() + message[1:]
         # The mark goes up before the message can reach the agent, so the end of
@@ -334,11 +348,11 @@ class Crew:
         if r.returncode != 0:
             log("could not send to " + name)
             self.thinking(name, False)
-            self.not_sent(who + " didn't get your message")
+            self.not_sent(name, who + " didn't get your message")
             return
         log("sent to " + name)
-        self.listening("")
-        self.say_aloud("sent to " + who)
+        # Silent: the ear turns green for a moment, then the thinking mark.
+        self.listening(name, "sent")
 
 
 def log(text):
@@ -671,7 +685,7 @@ def main():
         log("the microphone closed")
     finally:
         mic.kill()
-        crew.listening("")
+        crew.listening_ends()
         try:
             os.remove(os.path.join(dir, "ready"))
         except OSError:

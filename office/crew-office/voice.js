@@ -119,21 +119,43 @@ export function stopSpeakingCall(agent, loh) {
 
 /** The ping's lines `listening <name>` (at most one) and `thinking <name>` (one per agent), lower-cased. */
 export function wakeMarks(out) {
-  const marks = { listening: "", thinking: [] };
+  const marks = { listening: "", outcome: null, thinking: [] };
   for (const line of String(out || "").split("\n")) {
-    const m = /^(listening|thinking) (\S+)$/.exec(line.trim());
+    const m = /^(listening|thinking) (\S+)(?: (sent|failed))?$/.exec(line.trim());
     if (!m) continue;
-    if (m[1] === "listening") marks.listening = m[2].toLowerCase();
-    else marks.thinking.push(m[2].toLowerCase());
+    if (m[1] === "listening" && m[3]) marks.outcome = { name: m[2].toLowerCase(), kind: m[3] };
+    else if (m[1] === "listening") marks.listening = m[2].toLowerCase();
+    else if (!m[3]) marks.thinking.push(m[2].toLowerCase());
   }
   return marks;
 }
 
-/** The one mark over `name`: "listening", else "speaking", else "thinking", else "". `speaking` is who is being read. */
-export function markOf(name, marks, speaking) {
+/** How long the ear is tinted after a message ended: green for a send, red for any failure. */
+export const OUTCOME_MS = { sent: 1000, failed: 2000 };
+
+/**
+ * The tint the ear holds. The ping says `listening <name> sent|failed` for a few seconds; the office keeps the tint for
+ * OUTCOME_MS from the ping that first showed it, on its own clock, so a ping every 2 s never cuts it short or repeats it.
+ * `state` is { seen, held } from the last call ({ seen: "", held: null } at first); returns the new state, where `held`
+ * is { name, kind, until } while the tint shows, else null.
+ */
+export function outcomeHold(marks, state, now) {
+  const key = marks.outcome ? `${marks.outcome.name} ${marks.outcome.kind}` : "";
+  let held = state.held;
+  if (key && key !== state.seen) held = { ...marks.outcome, until: now + OUTCOME_MS[marks.outcome.kind] };
+  if (held && now >= held.until) held = null;
+  return { seen: key, held };
+}
+
+/**
+ * The one mark over `name`: "listening", else "sent" or "failed" (the ear's tint, `held` from outcomeHold), else
+ * "speaking", else "thinking", else "". `speaking` is who is being read.
+ */
+export function markOf(name, marks, speaking, held = null) {
   const who = String(name || "").toLowerCase();
   if (!who) return "";
   if (marks.listening === who) return "listening";
+  if (held && held.name === who) return held.kind;
   if (String(speaking || "").toLowerCase() === who) return "speaking";
   return marks.thinking.includes(who) ? "thinking" : "";
 }

@@ -1746,3 +1746,41 @@ go(agent);
 console.log(JSON.stringify([other, mid, panel.pending.length, panel.error, panel.notSent, input.text]));'
   [ "$output" = '[[0,""],[0,"",false],0,"scofield is blocked on a dialog",true,"Hey"]' ]
 }
+
+# ---------- the ear after a spoken message (ticket #218) ----------
+
+@test "ear: the ping's 'listening <name> sent|failed' is an outcome, and never a listening or thinking mark" {
+  run voice_js 'console.log(JSON.stringify([
+  V.wakeMarks("listening amy\nthinking sucre"),
+  V.wakeMarks("listening Amy sent\nthinking sucre"),
+  V.wakeMarks("listening yoda failed"),
+  V.wakeMarks("listening amy later"),
+]));'
+  [ "$status" -eq 0 ]
+  [ "$output" = '[{"listening":"amy","outcome":null,"thinking":["sucre"]},{"listening":"","outcome":{"name":"amy","kind":"sent"},"thinking":["sucre"]},{"listening":"","outcome":{"name":"yoda","kind":"failed"},"thinking":[]},{"listening":"","outcome":null,"thinking":[]}]' ]
+}
+
+@test "ear: green for 1 s after a send, then thinking; red for 2 s after a failure, then nothing; once per outcome" {
+  run voice_js '
+const sent = V.wakeMarks("listening amy sent\nthinking amy"), failed = V.wakeMarks("listening yoda failed");
+const none = V.wakeMarks("thinking amy");
+const show = (name, marks, st, now) => V.markOf(name, marks, "", st.held && now < st.held.until ? st.held : null) || "-";
+let st = { seen: "", held: null };
+const out = [];
+st = V.outcomeHold(sent, st, 10000);
+out.push(show("amy", sent, st, 10000), show("amy", sent, st, 10999), show("amy", none, st, 11000));
+// The next ping still says it: not shown again.
+st = V.outcomeHold(sent, st, 12000);
+out.push(show("amy", sent, st, 12000));
+st = V.outcomeHold(failed, { seen: "", held: null }, 20000);
+out.push(show("yoda", failed, st, 20000), show("yoda", failed, st, 21999), show("yoda", V.wakeMarks(""), st, 22000));
+// Listening again wins over a tint still held; a new outcome after a gap is shown again.
+st = V.outcomeHold(failed, { seen: "", held: null }, 30000);
+out.push(V.markOf("yoda", V.wakeMarks("listening yoda"), "", st.held));
+st = V.outcomeHold(V.wakeMarks(""), st, 30500);
+st = V.outcomeHold(sent, st, 31000);
+out.push(show("amy", sent, st, 31000));
+console.log(out.join(" "));'
+  [ "$status" -eq 0 ]
+  [ "$output" = "sent sent thinking thinking failed failed - listening sent" ]
+}

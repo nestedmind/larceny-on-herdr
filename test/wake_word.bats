@@ -13,10 +13,17 @@ teardown() { wake_teardown; }
 
 # ---- routing ----
 
-@test "a name and a message are sent to that agent, marked as spoken, after a chime" {
+@test "a name and a message are sent to that agent, marked as spoken, after a chime, and a send makes no other sound" {
   utterance "Scofield, is #200 approved?"
-  # Confirmations are loh's own, not the agent's: no speaking mark over him.
-  diff <(calls) <(printf '%s\n' 'chime|play' 'say|--queue|scofield|🎙 Is #200 approved?|from=' 'speak|loh|sent to Scofield')
+  # Only the wake chime: a successful send speaks nothing and plays nothing.
+  diff <(calls) <(printf '%s\n' 'chime|play' 'say|--queue|scofield|🎙 Is #200 approved?|from=')
+}
+
+@test "speech that starts right after a send is heard and sent" {
+  heard "Amy, first one." "Scofield, second one."
+  plan "say 1 1.5" "quiet 3.5" "say 2 1.5" "quiet 3.5"
+  listen_through
+  diff <(calls) <(printf '%s\n' 'chime|play' 'say|--queue|amy|🎙 First one.|from=' 'chime|play' 'say|--queue|scofield|🎙 Second one.|from=')
 }
 
 @test "the message is never tagged as coming from the terminal that started the listener" {
@@ -113,7 +120,7 @@ SH
   heard "Scofield." "Is the build green?"
   plan "say 1 1" "quiet 1.5" "wait chime" "quiet 1" "say 2 1.5" "quiet 2"
   listen_through
-  diff <(calls) <(printf '%s\n' 'chime|play' 'say|--queue|scofield|🎙 Is the build green?|from=' 'speak|loh|sent to Scofield')
+  diff <(calls) <(printf '%s\n' 'chime|play' 'say|--queue|scofield|🎙 Is the build green?|from=')
 }
 
 @test "the name alone and then nothing says didn't catch that" {
@@ -431,15 +438,22 @@ SH
 }
 marks() { cat "$D/marks.log"; }
 no_marks() { [ ! -e "$WS/.loh/listening" ] && [ -z "$(ls "$WS/.loh/thinking" 2>/dev/null)" ]; }
+# outcome <name> <sent|failed>: what the listener left in .loh/listening when it ended: the ear's green or red for that
+# agent, written just now. office-ping shows it for a few seconds, and only while a listener lives.
+outcome() {
+  local n t o
+  read -r n t o <"$WS/.loh/listening"
+  [ "$n $o" = "$1 $2" ] && [ $(($(date +%s) - t)) -le 30 ]
+}
+no_thinking() { [ -z "$(ls "$WS/.loh/thinking" 2>/dev/null)" ]; }
 
 @test "listening is marked while Matt speaks, and gives way to thinking when the message is sent" {
   mark_log
   heard "Scofield, please look at" "the failing test."
   plan "say 1 3" look "say 2 2" "quiet 2"
   listen_through
-  diff <(marks) <(printf '%s\n' 'chime L=scofield T=' 'look L=scofield T=' 'say L=scofield T=scofield' 'speak L= T=scofield')
+  diff <(marks) <(printf '%s\n' 'chime L=scofield T=' 'look L=scofield T=' 'say L=scofield T=scofield')
   [[ "$(cat "$WS/.loh/thinking/scofield")" =~ ^[0-9]+$ ]]
-  [ ! -e "$WS/.loh/listening" ]
 }
 
 @test "the listening mark stays while the message after the name alone is awaited" {
@@ -460,27 +474,46 @@ no_marks() { [ ! -e "$WS/.loh/listening" ] && [ -z "$(ls "$WS/.loh/thinking" 2>/
   no_marks
 }
 
-@test "the listening mark clears when nothing is caught" {
+@test "the ear turns red when nothing is caught" {
   heard "Amy."
   plan "say 1 1" "quiet 9"
   listen_through
-  no_marks
+  outcome amy failed
+  no_thinking
 }
 
-@test "the listening mark clears when a voice drops the message" {
+@test "the ear turns red when a voice drops the message" {
   heard "Amy, I was saying" "this when the reply began."
   plan "say 1 3" "speaking scofield" "say 2 1.5" "quiet 2" "hush"
   listen_through
-  no_marks
+  outcome amy failed
+  no_thinking
 }
 
-@test "a message that cannot be sent leaves no thinking mark" {
+@test "the ear turns red when a message cannot be sent, and leaves no thinking mark" {
   : >"$D/say-fails"
   utterance "Amy, hello."
-  no_marks
-  rm "$D/say-fails"
+  outcome amy failed
+  no_thinking
+}
+
+@test "the ear turns red for an agent that is not running" {
   utterance "Yoda, hello."
-  no_marks
+  outcome yoda failed
+  no_thinking
+}
+
+@test "the ear turns red for an agent in another window" {
+  jq -c '.labels.with_matt = "1"' "$D/get-amy.json" >"$D/x" && mv "$D/x" "$D/get-amy.json"
+  utterance "Amy, hello."
+  outcome amy failed
+  no_thinking
+}
+
+@test "the ear turns green when a message is sent, with the thinking mark up" {
+  utterance "Amy, hello."
+  outcome amy sent
+  [ -f "$WS/.loh/thinking/amy" ]
 }
 
 @test "a listener that starts clears the listening mark a dead one left" {
@@ -504,6 +537,32 @@ no_marks() { [ ! -e "$WS/.loh/listening" ] && [ -z "$(ls "$WS/.loh/thinking" 2>/
   echo "amy $(($(date +%s) - 121))" >"$WS/.loh/listening"
   run loh_v office-ping
   [[ "$output" != *"listening amy"* ]]
+  exec 9>&-
+}
+
+@test "office-ping says how a message ended, as 'listening <name> sent|failed', for 3 s, only while a listener lives, never beside a plain listening line" {
+  cp "$REPO_ROOT/lib/loh/office-ping.sh" "$PLUGIN_TREE/lib/loh/"
+  mkdir -p "$WS/.loh/wake"
+  echo on >"$WS/.loh/wake-word"
+  echo "amy $(date +%s) sent" >"$WS/.loh/listening"
+  run loh_v office-ping
+  [[ "$output" != *listening* ]]
+  exec 9>"$WS/.loh/wake/worker.lock"
+  flock 9
+  run loh_v office-ping
+  [ "$(grep '^listening' <<<"$output")" = 'listening amy sent' ]
+  echo "yoda $(date +%s) failed" >"$WS/.loh/listening"
+  run loh_v office-ping
+  [ "$(grep '^listening' <<<"$output")" = 'listening yoda failed' ]
+  echo "yoda $(($(date +%s) - 4)) failed" >"$WS/.loh/listening"
+  run loh_v office-ping
+  [[ "$output" != *listening* ]]
+  echo "amy $(($(date +%s) - 4)) sent" >"$WS/.loh/listening"
+  run loh_v office-ping
+  [[ "$output" != *listening* ]]
+  echo "amy $(date +%s)" >"$WS/.loh/listening"
+  run loh_v office-ping
+  [ "$(grep '^listening' <<<"$output")" = 'listening amy' ]
   exec 9>&-
 }
 

@@ -710,12 +710,28 @@ wake_state() {
 # lives, and for LOH_LISTENING_MAX seconds (default 120, longer than any
 # message), so a dead or stuck listener cannot leave the mark up.
 listening_name() {
-  local name="" since="" max="${LOH_LISTENING_MAX:-120}"
+  local name="" since="" outcome="" max="${LOH_LISTENING_MAX:-120}"
   [[ -f "$1/.loh/listening" ]] && wake_running "$1" || return 0
-  read -r name since _ <"$1/.loh/listening" 2>/dev/null || true
+  read -r name since outcome _ <"$1/.loh/listening" 2>/dev/null || true
   [[ "$name" =~ ^[a-z0-9][a-z0-9._-]*$ && "$since" =~ ^[0-9]{1,12}$ ]] || return 0
+  [[ -z "$outcome" ]] || return 0 # sent or failed: listening_outcome has it
   (($(date +%s) - since <= max)) || return 0
   printf '%s\n' "$name"
+}
+
+# listening_outcome <workspace root>: how the last message ended, as "<name>
+# sent" or "<name> failed", or nothing. .loh/listening ("<name> <time> sent|failed")
+# counts only while a listener lives, and for LOH_OUTCOME_MAX seconds (default 3:
+# the office tints the ear for 1 s or 2 s from when it sees it, and pings every
+# 2 s), so a stale outcome never stays up.
+listening_outcome() {
+  local name="" since="" outcome="" max="${LOH_OUTCOME_MAX:-3}"
+  [[ -f "$1/.loh/listening" ]] && wake_running "$1" || return 0
+  read -r name since outcome _ <"$1/.loh/listening" 2>/dev/null || true
+  [[ "$name" =~ ^[a-z0-9][a-z0-9._-]*$ && "$since" =~ ^[0-9]{1,12}$ ]] || return 0
+  [[ "$outcome" == sent || "$outcome" == failed ]] || return 0
+  (($(date +%s) - since <= max)) || return 0
+  printf '%s %s\n' "$name" "$outcome"
 }
 
 # thinking_names <workspace root>: print each agent that has a spoken message to

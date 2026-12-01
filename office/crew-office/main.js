@@ -10,12 +10,12 @@ import { View, div, image } from "gpui-kit";
 import { v_flex, h_flex, h_resizable, resizable_panel } from "gpui-base";
 import { terminals, panes, run, exec, appHome, notify, props, theme, settings, layout, shared, setShared, openOverlay, closeOverlay, focused, window as appWindow } from "herdr";
 import { OFFICE_PING_MS, confettiPieces, pingCall, newToasts, toastStep, toastDismiss, toastPhase, TOAST_SLIDE_MS, seededRand, rallyOf, standLook, MATT_SEAT_HOLD, mattSeatedAt, restAt, screensSeen, screenAtRest, snapStay, LIGHTS_KEY, LIGHTS_SEEN_KEY, lightsFrom, lightsSignal, lightsValue, chimeSignal, chimeCall, chimePlayCall, cheerDone, PAD, TYPING_HOLD, aspectOf, doArgs, findNode as findNodeById, entryFor, floorKey, focusArrived, idleMinutesOf, mattTypingAt, newMemory, pickIdleMs, recoveryFor, chatGone, clampPanelW, crewOf, fullTerminalOverlay, termId, modNameOf, modScanCall, resolveModName, holdersAcquire, holdersRelease, panelWidthKey, PANEL_MIN, serialQueue, settingsCall, termHeld, fitScale, fullscreenPlan, restoreSteps, stageBg, layoutCrew, legsOf, prsCall, PRS_EVERY_MS, REPOS_EVERY_MS, lockCall, nextGoal, officePane, pathTo, pickWorkspace, posAt, repoNames, reposCall, crewCall, namesOf, reactDirCall, reactDirOf, stackTags, stageSize, startCall, startPlan, unlockCall, walkChain, WALK_SPEED, workspaceDir, mattOutOf, backCall, hiddenAt, mattOutStep } from "./crew.js";
-import { speakingSignal, stopSpeakingCall, listenCall, VOICE_PING_MS, voiceCall, voiceSignal, listeningSignal, listeningCall, listeningMark, listeningError, wakeMarks, markOf } from "./voice.js";
+import { speakingSignal, stopSpeakingCall, listenCall, VOICE_PING_MS, voiceCall, voiceSignal, listeningSignal, listeningCall, listeningMark, listeningError, wakeMarks, markOf, outcomeHold } from "./voice.js";
 
 // What draws each voice mark (voice.js markOf).
-const MARK_ELS = { listening: listeningEl, thinking: thinkingEl, speaking: speakingEl };
+const MARK_ELS = { listening: listeningEl, sent: sentEl, failed: failedEl, thinking: thinkingEl, speaking: speakingEl };
 import { VoicesPopover } from "./voicespop.js";
-import { BLOCKED, PAL, SLOTS, ball, confettiEls, dogEls, figureBox, floorLayer, floorSvg, floorSvgName, glow, hitBox, labels, laptopEl, mover, nightLayers, personEls, placeLaptops, roomNameBox, speakingEl, listeningEl, thinkingEl, wallScreen, Layer } from "./draw.js";
+import { BLOCKED, PAL, SLOTS, ball, confettiEls, dogEls, figureBox, floorLayer, floorSvg, floorSvgName, glow, hitBox, labels, laptopEl, mover, nightLayers, personEls, placeLaptops, roomNameBox, speakingEl, listeningEl, sentEl, failedEl, thinkingEl, wallScreen, Layer } from "./draw.js";
 import { imagePath } from "./photos.js";
 import * as fs from "fs/promises";
 import { Panel } from "./panel.js";
@@ -223,6 +223,7 @@ export default class CrewOffice extends View {
     this.listeningClick = 0;
     this.listeningFail = "";
     this.marks = wakeMarks(""); // who a spoken message is being heard for, and who is thinking about one
+    this.hold = { seen: "", held: null }; // the ear's green or red after a message (voice.js outcomeHold)
     this.speaking = "";
     this.speakSeq = 0;
     this.speakWrites = 0; // the same for `loh speak stop`
@@ -796,7 +797,9 @@ export default class CrewOffice extends View {
       const speaking = r && r.code === 0 ? speakingSignal(r.stdout) : "";
       if (speaking !== this.speaking && speakSettled && speakSeq === this.speakSeq) { this.speaking = speaking; cx.notify(); }
       const marks = wakeMarks(r && r.code === 0 ? r.stdout : "");
-      if (JSON.stringify(marks) !== JSON.stringify(this.marks)) { this.marks = marks; cx.notify(); }
+      const hold = outcomeHold(marks, this.hold, Date.now());
+      if (hold.held) this.wakeIn(hold.held.until - Date.now()); // the tint goes by itself
+      if (JSON.stringify(marks) !== JSON.stringify(this.marks) || JSON.stringify(hold) !== JSON.stringify(this.hold)) { this.marks = marks; this.hold = hold; cx.notify(); }
       const chime = r && r.code === 0 ? chimeSignal(r.stdout) : null;
       if (chime !== null && chime !== this.chime && seq === this.chimeSeq) { this.chime = chime; cx.notify(); }
       const sig = r && r.code === 0 ? lightsSignal(r.stdout, this.lightsSeen) : null;
@@ -1294,7 +1297,8 @@ export default class CrewOffice extends View {
     // session whether or not they have a mark, so a mark that appears mid-walk is already where the figure is.
     const speakMarks = L.people.filter((p) => !!p.agent).map((p) => {
       const m = mo.get(p.id);
-      const kind = markOf(p.agent.rawName || p.agent.name, this.marks, this.speaking);
+      const held = this.hold.held && Date.now() < this.hold.held.until ? this.hold.held : null;
+      const kind = markOf(p.agent.rawName || p.agent.name, this.marks, this.speaking, held);
       const draw = MARK_ELS[kind];
       // The kind is in the mover's id: a mover that keeps its id while its mark changes kept the old mark's boxes drawn
       // under the new one (the ear and the bars at once). A new id is a new element, with nothing of the old one. Only at
