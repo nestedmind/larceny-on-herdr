@@ -57,8 +57,21 @@ SH
   : >"$HC_LOG"
   set_get idle
   printf '0\n' >"$HC_DIR/send.exits"
+  # The real sleep, found before $BIN goes first on PATH: a test may put a fake
+  # sleep in $BIN, and `command sleep` would still find that one.
+  REAL_SLEEP="$(command -v sleep)"
   export PATH="$BIN:$PATH"
   export LOH_SAY_DELAY=0
+}
+
+# Polls for a queued message to arrive, for up to 30 s, with the real sleep.
+wait_delivered() {
+  local _
+  for _ in $(seq 1 300); do
+    [ -s "$HC_DIR/delivered" ] && return 0
+    "$REAL_SLEEP" 0.1
+  done
+  return 0
 }
 
 # set_get <status-state> [with_matt] [app]: canned `hc get` answer for a live
@@ -327,11 +340,7 @@ SH
   run --separate-stderr "$LOH" say --queue amy "PR 7 ready"
   [ "$status" -eq 0 ]
   [[ "$output" == *"queued"* ]]
-  # poll for the delivery itself, with a generous bound, not a fixed wait
-  for _ in $(seq 1 300); do
-    [ -s "$HC_DIR/delivered" ] && break
-    command sleep 0.1
-  done
+  wait_delivered
   [ "$(cat "$HC_DIR/delivered")" = $'amy\tPR 7 ready' ]
 }
 
@@ -339,10 +348,7 @@ SH
   set_get working
   run --separate-stderr "$LOH" say --queue amy "PR 8 ready"
   [ "$status" -eq 0 ]
-  for _ in $(seq 1 300); do
-    [ -s "$HC_DIR/delivered" ] && break
-    command sleep 0.1
-  done
+  wait_delivered
   [ "$(cat "$HC_DIR/delivered")" = $'amy\tPR 8 ready' ]
   grep -qxP 'send\t--if\tworking\t--\tamy\tPR 8 ready' "$HC_LOG"
   [ "$(grep -c '^send' "$HC_LOG")" -eq 1 ]
