@@ -788,13 +788,22 @@ function wakeMark(p, k, world, id, tail, parts) {
   return div().id(`${id}-${p.id}`).absolute().left(-B * k).top(-B * k).w(2 * B * k).h(2 * B * k).child(g.el()).children(parts(box));
 }
 
-/** The listening mark: the speech bubble's shape with a microphone that pulses. */
+/**
+ * The listening mark: the speech bubble's shape with an ear that pulses. The ear is one box, the bubble's own, so it
+ * pulses as one: the outer ear and its lobe in the ink, a groove and the canal cut into it in the bubble's colour, and a
+ * patch of ink that opens the groove into a curl.
+ */
 export function listeningEl(p, k, world) {
-  return wakeMark(p, k, world, "listen", (g, x, y) => bubble(g, x, y, "", PAL.chip, PAL.chip, k), (box) => [
-    box(-1.2, -4, 2.4, 4.6).id(`listen-${p.id}-mic`).rounded(1.2 * k).bg(PAL.screenInk).loop("opacity", { from: 0.45, to: 1, period: 700 }),
-    box(-0.35, 1.2, 0.7, 1.3).bg(PAL.screenInk),
-    box(-1.7, 2.3, 3.4, 0.7).bg(PAL.screenInk),
-  ]);
+  return wakeMark(p, k, world, "listen", (g, x, y) => bubble(g, x, y, "", PAL.chip, PAL.chip, k), (box) => {
+    const part = (x, y, w, h, r) => div().absolute().left(x * k).top(y * k).w(w * k).h(h * k).rounded(r * k);
+    return [box(-4.5, -5, 9, 9).id(`listen-${p.id}-ear`).loop("opacity", { from: 0.45, to: 1, period: 700 }).children([
+      part(1.7, 0.7, 5.6, 5.6, 2.8).bg(PAL.screenInk),
+      part(3.0, 4.6, 2.8, 3, 1.4).bg(PAL.screenInk),
+      part(2.9, 1.9, 3.2, 3.6, 1.6).border(0.8 * k).border_color(PAL.chip),
+      part(4.7, 1.5, 1.8, 2.3, 0).bg(PAL.screenInk),
+      part(3.9, 3.5, 1.1, 1.1, 0.55).bg(PAL.chip),
+    ])];
+  });
 }
 
 /** The thinking bubble: a cloud with two small puffs under it in place of a pointer, and three dots that come and go. */

@@ -574,3 +574,32 @@ console.log(draw.glow(d, "off", 4).length, draw.glow(d, "dim", 4).length, draw.g
   [ "$status" -eq 0 ]
   [ "$output" = "0 1 2" ]
 }
+
+# The ids and pulse of every element under the listening mark, at the smallest and largest scales the office fits.
+listen_look='
+const world = (await import("./crew.mjs")).worldFor(["api"]);
+const all = (n, out = []) => { out.push(n); for (const k of n.kids) if (k && k.node) all(k.node, out); return out; };
+const mark = (k) => all(draw.listeningEl({ id: "sheba", state: "idle" }, k, world).node);
+const ids = (k) => mark(k).map((n) => n.props.id && n.props.id[0]).filter(Boolean);'
+
+@test "the listening mark is an ear that pulses, and no microphone, at the smallest and the largest scale" {
+  run draw_js "$listen_look"'
+for (const k of [1, 8]) {
+  const pulse = mark(k).filter((n) => n.loops && n.loops.some(([prop, o]) => prop === "opacity" && o.from === 0.45 && o.to === 1 && o.period === 700));
+  console.log(k, ids(k).join(","), pulse.length, pulse.map((n) => n.props.id && n.props.id[0]).join(","));
+}'
+  [ "$status" -eq 0 ]
+  [ "${lines[0]}" = "1 listen-sheba,listen-sheba-ear 1 listen-sheba-ear" ]
+  [ "${lines[1]}" = "8 listen-sheba,listen-sheba-ear 1 listen-sheba-ear" ]
+}
+
+@test "the listening mark's ear is five shapes (outer ear, lobe, groove, patch and canal), all inside its bubble" {
+  run draw_js "$listen_look"'
+const ear = mark(8).find((n) => n.props.id && n.props.id[0] === "listen-sheba-ear");
+const parts = all(ear).slice(1);
+const px = (n, key) => n.props[key][0] / 8;
+const inside = parts.every((n) => px(n, "left") >= 0 && px(n, "left") + px(n, "w") <= 9 && px(n, "top") >= 0 && px(n, "top") + px(n, "h") <= 9);   // the ear'"'"'s box is the bubble'"'"'s 9 by 9
+console.log(parts.length, inside);'
+  [ "$status" -eq 0 ]
+  [ "$output" = "5 true" ]
+}
