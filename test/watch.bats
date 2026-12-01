@@ -47,6 +47,11 @@ case "$1" in
     [[ -f "$f" ]] || f="$D/get-$k.json"
     cat "$f"
     ;;
+  ls)
+    # The live terminals: $D/ls.json, exit status $D/ls.exit.
+    [[ ! -f "$D/ls.json" ]] || cat "$D/ls.json"
+    exit "$(cat "$D/ls.exit" 2>/dev/null || echo 0)"
+    ;;
 esac
 SH
   cat >"$BIN/notify-send" <<'SH'
@@ -787,4 +792,124 @@ SH
   run_watch
   [ "$status" -eq 0 ]
   [ -z "$output" ]
+}
+
+# --- Finding the workspace ---------------------------------------------------
+# A watcher that cannot find the workspace used to run and do nothing at each
+# turn end. These tests start it from folders that are not in any workspace.
+
+# from_outside <dir> <args...>: run `loh watch <args...>` with <dir> as the
+# current folder and no LOH_WORKSPACE.
+from_outside() {
+  local dir="$1"
+  shift
+  mkdir -p "$dir"
+  cd "$dir"
+  run --separate-stderr env -u LOH_WORKSPACE PATH="$BIN" "$LOH" watch "$@"
+}
+
+# refused <folder>: the watch exited 1 at once, with one line on stderr that
+# names the folder it looked in and says how to fix it, and started no loop.
+refused() {
+  [ "$status" -eq 1 ]
+  [ "${#lines[@]}" -eq 0 ]
+  [ "$(printf '%s\n' "$stderr" | wc -l | tr -d ' ')" -eq 1 ]
+  [[ "$stderr" == *"$1"* ]]
+  [[ "$stderr" == *"run it from the workspace"* ]]
+  [[ "$stderr" == *"LOH_WORKSPACE"* ]]
+  ! grep -q '^events' "$D/hc.log"
+  [ ! -e "$D/sleeps" ]
+}
+
+# live_in <cwd>: one live terminal of crew w, running in <cwd>.
+live_in() {
+  jq -nc --arg c "$1" '{terminals:[{address:"t1",name:"scofield",cwd:$c,state:"live"}]}' >"$D/ls.json"
+}
+
+# office_is_open <root>: an office tab is open in that workspace, so a notice
+# is a toast and no desktop notification. Seen only by a watch that found it.
+office_is_open() {
+  mkdir -p "$1/.loh"
+  date +%s >"$1/.loh/office-open"
+}
+
+@test "started outside any workspace with a crew argument it refuses at once and starts no loop" {
+  from_outside "$BATS_TEST_TMPDIR/elsewhere" w
+  refused "$BATS_TEST_TMPDIR/elsewhere"
+}
+
+@test "started outside any workspace with no crew argument it refuses at once and starts no loop" {
+  from_outside "$BATS_TEST_TMPDIR/elsewhere"
+  refused "$BATS_TEST_TMPDIR/elsewhere"
+}
+
+@test "a LOH_WORKSPACE that is not a folder refuses, naming it" {
+  run --separate-stderr env LOH_WORKSPACE="$BATS_TEST_TMPDIR/nope" PATH="$BIN" "$LOH" watch w
+  refused "$BATS_TEST_TMPDIR/nope"
+}
+
+@test "started in the workspace it follows the crew, and uses that folder" {
+  : >"$D/events.jsonl"
+  blocked_one
+  local ws="$BATS_TEST_TMPDIR/home-ws"
+  manifest "$ws" "name: w"
+  office_is_open "$ws"
+  from_outside "$ws" w
+  [ "$status" -eq 0 ]
+  grep -qxP 'events\t--label\tcrew=w\t--json' "$D/hc.log"
+  [ "$(notified)" -eq 0 ]
+}
+
+@test "started in a folder inside the workspace it uses the workspace" {
+  blocked_one
+  local ws="$BATS_TEST_TMPDIR/home-ws"
+  manifest "$ws" "name: w"
+  office_is_open "$ws"
+  from_outside "$ws/api/src" w
+  [ "$status" -eq 0 ]
+  [ "$(notified)" -eq 0 ]
+}
+
+@test "started anywhere with LOH_WORKSPACE set it uses that folder" {
+  blocked_one
+  office_is_open "$LOH_WORKSPACE"
+  mkdir -p "$BATS_TEST_TMPDIR/elsewhere"
+  cd "$BATS_TEST_TMPDIR/elsewhere"
+  run --separate-stderr env PATH="$BIN" "$LOH" watch w
+  [ "$status" -eq 0 ]
+  grep -qxP 'events\t--label\tcrew=w\t--json' "$D/hc.log"
+  [ "$(notified)" -eq 0 ]
+}
+
+@test "outside the workspace, a crew with a live terminal in a known workspace uses that folder" {
+  blocked_one
+  local ws="$BATS_TEST_TMPDIR/crew-ws"
+  manifest "$ws" "name: w"
+  office_is_open "$ws"
+  live_in "$ws/.worktrees/api-7"
+  from_outside "$BATS_TEST_TMPDIR/elsewhere" w
+  [ "$status" -eq 0 ]
+  grep -qxP 'ls\t--label\tcrew=w\t--json' "$D/hc.log"
+  grep -qxP 'events\t--label\tcrew=w\t--json' "$D/hc.log"
+  [ "$(notified)" -eq 0 ]
+}
+
+@test "a live terminal in a workspace of another name does not count" {
+  local ws="$BATS_TEST_TMPDIR/other-ws"
+  manifest "$ws" "name: not-w"
+  live_in "$ws"
+  from_outside "$BATS_TEST_TMPDIR/elsewhere" w
+  refused "$BATS_TEST_TMPDIR/elsewhere"
+}
+
+@test "a live terminal with no folder, or a relative one, does not count, and nothing loops" {
+  printf '%s\n' '{"terminals":[{"address":"t1"},{"address":"t2","cwd":""},{"address":"t3","cwd":"rel/dir"}]}' >"$D/ls.json"
+  from_outside "$BATS_TEST_TMPDIR/elsewhere" w
+  refused "$BATS_TEST_TMPDIR/elsewhere"
+}
+
+@test "when hc cannot list the terminals it refuses the same way" {
+  echo 1 >"$D/ls.exit"
+  from_outside "$BATS_TEST_TMPDIR/elsewhere" w
+  refused "$BATS_TEST_TMPDIR/elsewhere"
 }

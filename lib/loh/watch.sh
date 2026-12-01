@@ -49,6 +49,11 @@
 # The crew is the `name:` of .loh/workspace.md, the value `loh up` and
 # `loh spawn` put in their crew=<name> label; an argument overrides it.
 #
+# The workspace is found as every loh command finds it: LOH_WORKSPACE, else from
+# the current folder up. With a crew argument and neither, the live terminals of
+# that crew say where it is. When none does, `loh watch` exits 1 with one line
+# on stderr, before it follows anything.
+#
 # Written for bash 3.2 (macOS): no associative arrays or ${var^}.
 set -euo pipefail
 # shellcheck source=common.sh
@@ -60,6 +65,51 @@ if [[ $# -gt 1 ]]; then
 fi
 need hc
 need jq
+
+# crew_workspace <crew>: print the workspace folder of a crew from its live
+# terminals: the nearest folder above one terminal's own whose manifest names
+# the crew. Fails when none does (or hc cannot list them).
+crew_workspace() {
+  local crew="$1" listing cwd dir parent name
+  listing="$(hc_json ls --label "crew=$crew" 2>/dev/null)" || return 1
+  while IFS= read -r cwd; do
+    [[ "$cwd" == /* ]] || continue
+    dir="$cwd"
+    while :; do
+      if [[ -f "$dir/.loh/workspace.md" ]]; then
+        name="$(config_values "$dir/.loh/workspace.md" name | head -n 1)"
+        if [[ "$name" == "$crew" ]]; then
+          printf '%s\n' "$dir"
+          return 0
+        fi
+      fi
+      parent="$(dirname "$dir")"
+      [[ "$parent" != "$dir" ]] || break
+      dir="$parent"
+    done
+  done < <(jq -r '.terminals[]? | .cwd? | strings' <<<"$listing" 2>/dev/null)
+  return 1
+}
+
+# The workspace root: LOH_WORKSPACE, else the folder above the current one that
+# holds .loh/workspace.md, else (with a crew argument) the workspace of that
+# crew's live terminals. A watcher that has none would run and do nothing at
+# each turn end (no reply read aloud, thinking marks left up), so it refuses.
+open_root=""
+if [[ -n "${LOH_WORKSPACE:-}" ]]; then
+  [[ -d "$LOH_WORKSPACE" ]] || die "LOH_WORKSPACE is not a directory: $LOH_WORKSPACE; run it from the workspace, or set LOH_WORKSPACE to its folder"
+  open_root="$LOH_WORKSPACE"
+elif ! open_root="$(workspace_root 2>/dev/null)"; then
+  if [[ $# -eq 1 ]]; then
+    open_root="$(crew_workspace "$1")" || open_root=""
+  else
+    open_root=""
+  fi
+fi
+[[ -n "$open_root" ]] ||
+  die "no .loh/workspace.md in $PWD or any parent, so no workspace to watch: run it from the workspace, or set LOH_WORKSPACE to its folder"
+LOH_WORKSPACE="$open_root"
+
 if [[ $# -eq 1 ]]; then
   crew="$1"
 else
@@ -71,16 +121,6 @@ restarts="${LOH_WATCH_RESTARTS:--1}"
 max_backoff="${LOH_WATCH_BACKOFF_MAX:-30}"
 [[ "$restarts" =~ ^-?[0-9]+$ ]] || die "LOH_WATCH_RESTARTS must be an integer, got: $restarts"
 [[ "$max_backoff" =~ ^[1-9][0-9]*$ ]] || die "LOH_WATCH_BACKOFF_MAX must be a positive integer, got: $max_backoff"
-
-# The workspace root, for office_open. With no crew argument manifest_load has
-# set it; with one the manifest is not needed, so the root is looked for and
-# an office is taken as closed when there is none.
-open_root=""
-if [[ -n "${WS_ROOT:-}" ]]; then
-  open_root="$WS_ROOT"
-else
-  open_root="$(workspace_root 2>/dev/null)" || open_root=""
-fi
 
 # CHIMED is set once a chime was given in the current batch (one line of
 # `hc events`, which may announce several notes at once): a batch chimes once.
