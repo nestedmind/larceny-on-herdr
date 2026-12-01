@@ -547,6 +547,7 @@ export default class CrewOffice extends View {
     FLOORS.delete(this.floorId);
     // A recording must not run on with no office to show it. The words are dropped: there is no box left for them.
     // Started before any await, so it goes out on a quit too.
+    if (this.panel) this.panel.holdSend(); // and nothing it heard is sent
     const mic = this.panel && this.panel.mic;
     if (mic && (mic.phase === "starting" || mic.phase === "listening")) this.runQuiet(listenCall("stop", mic.agent, (props() || {}).loh));
     const f = this.fs;

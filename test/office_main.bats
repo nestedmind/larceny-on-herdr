@@ -2305,6 +2305,21 @@ console.log(out.join(" | "));'
   [ "$output" = "idle:- | starting:listen stop@/ws/sheba | listening:listen stop@/ws/sheba | transcribing:-" ]
 }
 
+@test "mic: an office that closes or reloads sends nothing, during the countdown or with words still being transcribed" {
+  run office_js "$MIC_OFFICE"'
+const out = [];
+select(); await say();
+out.push(!!office.panel.countdown);
+office.close(cx);
+out.push(office.panel.countdown);
+office.panel.mic = { phase: "transcribing", address: "tsheba", agent: sheba };
+office.close(cx);
+out.push(office.panel.mic.hold);
+console.log(JSON.stringify(out));'
+  [ "$status" -eq 0 ]
+  [ "$output" = '[true,null,true]' ]
+}
+
 @test "a ping that read loh before a click's own command finished does not undo the click, for Read aloud or Stop" {
   run office_js "$lights_ping"'
 const flush = async () => { for (let i = 0; i < 8; i++) await new Promise((r) => setImmediate(r)); };

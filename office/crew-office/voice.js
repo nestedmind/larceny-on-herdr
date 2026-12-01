@@ -5,6 +5,8 @@ import { displayName, SEND_HINT } from "./chat.js";
 
 /** A recording stops by itself after this long. */
 export const MIC_MAX_MS = 60000;
+/** Words that landed from the mic are sent after this long, unless Matt stops it. */
+export const SEND_AFTER_MS = 3000;
 // Starting the recorder is quick. Stopping transcribes up to a minute of speech on the CPU.
 const LISTEN_TIMEOUT = { start: 10000, stop: 120000 };
 
@@ -51,11 +53,15 @@ export function landText(draft, words) {
 
 /**
  * How the composer looks for the mic's state. `mic` is { phase: "idle" | "starting" | "listening" | "transcribing",
- * since, address, name }; `view` is { now, address (the agent shown), landed (words just landed in this box) }.
- * `live` is the line that stands in the message box while the mic is on ("" shows the box itself).
+ * since, address, name, hold (nothing is to be sent by itself) }; `view` is { now, address (the agent shown),
+ * landed (words just landed in this box), capped (they came from a recording the 1:00 limit stopped, and wait to be
+ * sent by hand), countdown (null, or { at } while this box's landed words wait to be sent) }.
+ * `live` is the line that stands in the message box while the mic is on ("" shows the box itself). `cancel` puts a
+ * Cancel link after the hint.
  */
 export function micFace(mic, view) {
-  const idle = { icon: "mic", label: "Speak a message", live: "", time: "", hint: view.landed ? "Check it, then Enter to send" : SEND_HINT, sendOff: false };
+  const check = view.capped ? "Stopped at 1:00 · Enter to send, or record more" : "Check it, then Enter to send";
+  const idle = { icon: "mic", label: "Speak a message", live: "", time: "", hint: view.landed ? check : SEND_HINT, sendOff: false };
   // The words go to the box the recording was started from, which may not be the one on screen.
   const away = mic.address !== view.address ? `Your words go into ${mic.name}'s box` : "";
   if (mic.phase === "starting") return { ...idle, label: "Starting the mic", sendOff: true };
@@ -65,7 +71,11 @@ export function micFace(mic, view) {
   }
   if (mic.phase === "transcribing") {
     return { icon: "spinner", label: "Transcribing", live: "Transcribing…", time: "a few seconds",
-      hint: `${away || "Your words go into the box"} to check before sending`, sendOff: true };
+      hint: `${away || "Your words go into the box"} ${away || mic.hold ? "to check before sending" : `and send after ${SEND_AFTER_MS / 1000} s`}`, sendOff: true };
+  }
+  if (view.countdown) {
+    const left = Math.max(1, Math.ceil((SEND_AFTER_MS - (view.now - view.countdown.at)) / 1000));
+    return { ...idle, hint: `Sending in ${left} s`, cancel: true };
   }
   return idle;
 }
