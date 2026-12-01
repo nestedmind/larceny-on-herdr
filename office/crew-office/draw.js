@@ -604,34 +604,70 @@ export function glow(d, s, k) {
 }
 
 /**
- * A meeting-room laptop's shapes, in world units and drawing order: open, on the table edge in front of the chair of a person
- * at (x, y) who faces `face`. From the person outwards: the deck, 0.6 inside the edge, with three key rows along the hinge and
+ * How far into the table, from the edge in front of them, the deck of someone at (x, y) facing `face` starts: 10.9 from
+ * their centre, clear of the status ring, and never less than 0.6.
+ */
+function laptopInset(t, { x, y, face }) {
+  const gap = face === "e" ? t.x - x : face === "w" ? x - t.x - t.w : face === "s" ? t.y - y : y - t.y - t.h;
+  return Math.max(0.6, 10.9 - gap);
+}
+
+/**
+ * A meeting-room laptop's shapes, in world units and drawing order: open, on the table in front of the chair of a person
+ * at (x, y) who faces `face`. From the person outwards: the deck (laptopInset from the edge), with three key rows along the hinge and
  * the trackpad on their side; then the lid, its screen strip towards them as on a desk's monitor. The strip is lit as a desk
  * at work while `lit`, else dim.
  */
-export function laptopShapes(world, { x, y, face, lit }) {
+export function laptopShapes(world, { x, y, face, lit, slide = 0 }) {
   const t = world.meetTable;
+  const u0 = laptopInset(t, { x, y, face });
   // A box `du` deep, `u` into the table from the edge in front of the person, `dv` along the edge, `v` from their middle.
   const box = (u, du, v, dv, r, fill) => {
-    if (face === "e" || face === "w") return { x: face === "e" ? t.x + u : t.x + t.w - u - du, y: y + v, w: du, h: dv, r, fill };
+    if (face === "e" || face === "w") return { x: face === "e" ? t.x + u : t.x + t.w - u - du, y: y + slide + v, w: du, h: dv, r, fill };
     return { x: x + v, y: face === "s" ? t.y + u : t.y + t.h - u - du, w: dv, h: du, r, fill };
   };
-  const keys = [0, 1, 2].map((i) => box(2.6 + i * 0.8, 0.55, -3.5, 7, 0.2, PAL.laptopKey));
+  const keys = [0, 1, 2].map((i) => box(u0 + 2 + i * 0.8, 0.55, -3.5, 7, 0.2, PAL.laptopKey));
   return [
-    box(0.6, 4.6, -4.5, 9, 0.8, PAL.counterTop),
+    box(u0, 4.6, -4.5, 9, 0.8, PAL.counterTop),
     ...keys,
-    box(1.1, 1.3, -1.6, 3.2, 0.3, PAL.laptopKey),
-    box(5.2, 2.2, -4.7, 9.4, 0.7, PAL.monitor),
-    box(5.45, 0.8, -3.8, 7.6, 0.4, lit ? PAL.work + "f2" : PAL.screen + "e6"),
+    box(u0 + 0.5, 1.3, -1.6, 3.2, 0.3, PAL.laptopKey),
+    box(u0 + 4.6, 2.2, -4.7, 9.4, 0.7, PAL.monitor),
+    box(u0 + 4.85, 0.8, -3.8, 7.6, 0.4, lit ? PAL.work + "f2" : PAL.screen + "e6"),
   ];
+}
+
+// The box round a set of shapes.
+function boundsOf(shapes) {
+  return {
+    x0: Math.min(...shapes.map((s) => s.x)), y0: Math.min(...shapes.map((s) => s.y)),
+    x1: Math.max(...shapes.map((s) => s.x + s.w)), y1: Math.max(...shapes.map((s) => s.y + s.h)),
+  };
+}
+
+/**
+ * The laptops as they lie together: one at a top or bottom chair never moves, and one at a side chair that would overlap it
+ * slides along its edge, away from the corner they share and towards the middle of that edge, until they are 1 unit apart,
+ * by 6 at most (`slide`, in world units along y). With only the advisor's and the teacher's, one slide is always enough.
+ */
+export function placeLaptops(world, laps) {
+  const t = world.meetTable;
+  const isSide = (l) => l.face === "e" || l.face === "w";
+  const fixed = laps.filter((l) => !isSide(l)).map((l) => boundsOf(laptopShapes(world, l)));
+  return laps.map((l) => {
+    if (!isSide(l)) return l;
+    const b = boundsOf(laptopShapes(world, l));
+    const o = fixed.find((f) => f.x0 < b.x1 && b.x0 < f.x1 && f.y0 < b.y1 && b.y0 < f.y1);
+    if (!o) return l;
+    const down = l.y < t.y + t.h / 2;
+    return { ...l, slide: (down ? 1 : -1) * Math.min(6, down ? o.y1 + 1 - b.y0 : b.y1 - (o.y0 - 1)) };
+  });
 }
 
 /** A laptop (laptopShapes) as an element, in a box of its own with the id `id`. */
 export function laptopEl(world, lap, k, id) {
   const shapes = laptopShapes(world, lap);
-  const x0 = Math.min(...shapes.map((s) => s.x)), y0 = Math.min(...shapes.map((s) => s.y));
-  const w = Math.max(...shapes.map((s) => s.x + s.w)) - x0, h = Math.max(...shapes.map((s) => s.y + s.h)) - y0;
-  const g = new Layer(k, x0, y0, w, h);
+  const { x0, y0, x1, y1 } = boundsOf(shapes);
+  const g = new Layer(k, x0, y0, x1 - x0, y1 - y0);
   for (const s of shapes) g.rr(s.x, s.y, s.w, s.h, s.r, s.fill);
   return div().id(id).absolute().left(0).top(0).w(0).h(0).child(g.el());
 }
@@ -878,10 +914,11 @@ export function nightLayers(world, lit, laptops = []) {
     [[22, "10"], [16, "18"], [11, "24"], [6, "34"]].forEach(([r, al]) => pools.circ(d.cx, y, r, col + al));
   }
   for (const lap of laptops.filter((l) => l.lit)) {
-    // Centred 4 units into the table from the edge in front of the chair.
+    // Centred 3.4 units past the near edge of the deck.
     const t = world.meetTable;
-    const cx = lap.face === "e" ? t.x + 4 : lap.face === "w" ? t.x + t.w - 4 : lap.x;
-    const cy = lap.face === "s" ? t.y + 4 : lap.face === "n" ? t.y + t.h - 4 : lap.y;
+    const u = laptopInset(t, lap) + 3.4;
+    const cx = lap.face === "e" ? t.x + u : lap.face === "w" ? t.x + t.w - u : lap.x;
+    const cy = lap.face === "s" ? t.y + u : lap.face === "n" ? t.y + t.h - u : lap.y + (lap.slide || 0);
     [[12, "0f"], [8, "1a"], [5, "29"]].forEach(([r, al]) => pools.circ(cx, cy, r, PAL.work + al));
   }
   const ws = wallScreen(world);

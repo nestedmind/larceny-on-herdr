@@ -106,20 +106,20 @@ console.log(crew.standLook(sat, { laptop: true, face: "n" }, false, true).laptop
 }
 
 # World units. For a chair facing east, the table edge is 5 east of the person; the numbers are Maya's design.
-@test "an east-facing laptop: the deck 0.6 inside the table edge, three key rows by the hinge, the trackpad by the person, the lid beyond with its strip facing them" {
+@test "an east-facing laptop at a side chair: the deck 5.9 inside the table edge, three key rows by the hinge, the trackpad by the person, the lid beyond with its strip facing them" {
   run draw_js '
 const table = { x: 100, y: 40, w: 40, h: 36 };
 const s = draw.laptopShapes({ meetTable: table }, { x: 95, y: 50, face: "e", lit: true });
 const r = (v) => +v.toFixed(2);
 console.log(s.map((q) => [r(q.x), r(q.y), r(q.w), r(q.h), q.r, q.fill].join(",")).join("\n"));'
   [ "$status" -eq 0 ]
-  [ "$output" = "100.6,45.5,4.6,9,0.8,#d8dde4
-102.6,46.5,0.55,7,0.2,#b9c1cc
-103.4,46.5,0.55,7,0.2,#b9c1cc
-104.2,46.5,0.55,7,0.2,#b9c1cc
-101.1,48.4,1.3,3.2,0.3,#b9c1cc
-105.2,45.3,2.2,9.4,0.7,#262a35
-105.45,46.2,0.8,7.6,0.4,#3fae69f2" ]
+  [ "$output" = "105.9,45.5,4.6,9,0.8,#d8dde4
+107.9,46.5,0.55,7,0.2,#b9c1cc
+108.7,46.5,0.55,7,0.2,#b9c1cc
+109.5,46.5,0.55,7,0.2,#b9c1cc
+106.4,48.4,1.3,3.2,0.3,#b9c1cc
+110.5,45.3,2.2,9.4,0.7,#262a35
+110.75,46.2,0.8,7.6,0.4,#3fae69f2" ]
 }
 
 @test "the laptop turns with the seat: west, south and north are the east one mirrored and turned onto their own table edges" {
@@ -136,12 +136,20 @@ const local = (at) => draw1(at).map((q) => {
   return [r(u), r(v), r(across ? q.w : q.h), r(across ? q.h : q.w), q.r, q.fill].join(",");
 }).join(";");
 const east = local({ x: 95, y: 50, face: "e" });
-console.log(local({ x: 145, y: 66, face: "w" }) === east, local({ x: 109, y: 32, face: "s" }) === east, local({ x: 131, y: 86, face: "n" }) === east);'
+console.log(local({ x: 145, y: 66, face: "w" }) === east, local({ x: 109, y: 35, face: "s" }) === east, local({ x: 131, y: 81, face: "n" }) === east);'
   [ "$status" -eq 0 ]
   [ "$output" = "true true true" ]
 }
 
-@test "every meeting chair's laptop lies on the table in front of that chair, centred on it" {
+@test "a chair further from the table has its deck nearer the edge, and never nearer than 0.6" {
+  run draw_js '
+const W = { meetTable: { x: 100, y: 40, w: 40, h: 36 } };
+console.log([5, 8, 10, 10.3, 12, 20].map((gap) => +(draw.laptopShapes(W, { x: 100 - gap, y: 50, face: "e", lit: true })[0].x - 100).toFixed(2)).join(" "));'
+  [ "$status" -eq 0 ]
+  [ "$output" = "5.9 2.9 0.9 0.6 0.6 0.6" ]
+}
+
+@test "every meeting chair's laptop lies on the table in front of that chair, centred on it and clear of the status ring" {
   run draw_js '
 const out = [];
 for (const aspect of [0, 1, 3]) {
@@ -154,8 +162,10 @@ for (const aspect of [0, 1, 3]) {
     const x1 = Math.max(...s.map((q) => q.x + q.w)), y1 = Math.max(...s.map((q) => q.y + q.h));
     const inside = x0 >= t.x - 1e-6 && y0 >= t.y - 1e-6 && x1 <= t.x + t.w + 1e-6 && y1 <= t.y + t.h + 1e-6;
     const centred = c.face === "e" || c.face === "w" ? Math.abs((y0 + y1) / 2 - c.y) < 1e-6 : Math.abs((x0 + x1) / 2 - c.x) < 1e-6;
-    const near = c.face === "e" ? x0 - t.x : c.face === "w" ? t.x + t.w - x1 : c.face === "s" ? y0 - t.y : t.y + t.h - y1;
-    return { x0, y0, x1, y1, ok: inside && centred && Math.abs(near - 0.6) < 1e-6 };
+    // From the centre of the person to the near edge of the laptop, against the outer radius of the ring as drawn.
+    const near = c.face === "e" ? x0 - c.x : c.face === "w" ? c.x - x1 : c.face === "s" ? y0 - c.y : c.y - y1;
+    const ring = draw.statusRing(c.x, c.y, 1, "#000000").node.props.w[0] / 2;
+    return { ok: inside && centred && Math.abs(near - 10.9) < 1e-6 && near > ring };
   });
   out.push(chairs.length + ":" + boxes.every((b) => b.ok));
 }
@@ -183,7 +193,7 @@ console.log(strip(true) === draw.PAL.work + "f2", strip(false) === draw.PAL.scre
   [ "$output" = "true true #b9c1cc" ]
 }
 
-@test "at night each lit laptop pools a little work light 4 units into the table, and an unlit one none" {
+@test "at night each lit laptop pools a little work light 3.4 units past the near edge of its deck, and an unlit one none" {
   run draw_js '
 const w = crew.worldFor(["api"]);
 const t = w.meetTable;
@@ -199,9 +209,85 @@ console.log(pools([{ x: t.x + 9, y: t.y - 8, face: "s", lit: true }]));
 console.log(pools([{ x: t.x + 31, y: t.y + 46, face: "n", lit: true }]));
 console.log("[" + pools([{ x: t.x - 5, y: t.y + 10, face: "e", lit: false }]) + "]", draw.nightLayers(w, [])[1].ops.length > 0);'
   [ "$status" -eq 0 ]
-  [ "${lines[0]}" = "4,10,12,0f 4,10,8,1a 4,10,5,29" ]
-  [ "${lines[1]}" = "36,10,12,0f 36,10,8,1a 36,10,5,29" ]
-  [ "${lines[2]}" = "9,4,12,0f 9,4,8,1a 9,4,5,29" ]
-  [ "${lines[3]}" = "31,32,12,0f 31,32,8,1a 31,32,5,29" ]
+  [ "${lines[0]}" = "9.3,10,12,0f 9.3,10,8,1a 9.3,10,5,29" ]
+  [ "${lines[1]}" = "30.7,10,12,0f 30.7,10,8,1a 30.7,10,5,29" ]
+  [ "${lines[2]}" = "9,6.3,12,0f 9,6.3,8,1a 9,6.3,5,29" ]
+  [ "${lines[3]}" = "31,31.7,12,0f 31,31.7,8,1a 31,31.7,5,29" ]
   [ "${lines[4]}" = "[] true" ]
+}
+
+# Boxes round placed laptops, for the sliding rule. There are only ever two: the advisor's and the teacher's.
+BOXES='
+const box = (w, lap) => { const s = draw.laptopShapes(w, { ...lap, lit: true }); const x0 = Math.min(...s.map((q) => q.x)), y0 = Math.min(...s.map((q) => q.y)); return { x0, y0, x1: Math.max(...s.map((q) => q.x + q.w)), y1: Math.max(...s.map((q) => q.y + q.h)) }; };
+const over = (a, b) => a.x0 < b.x1 - 1e-6 && b.x0 < a.x1 - 1e-6 && a.y0 < b.y1 - 1e-6 && b.y0 < a.y1 - 1e-6;
+const side = (l) => l.face === "e" || l.face === "w";
+const r = (v) => +v.toFixed(2);
+'
+
+@test "for any two meeting chairs, a top or bottom laptop never moves and a side one that would overlap it slides along its edge towards the middle until 1 unit clear" {
+  run draw_js "$BOXES"'
+const out = [];
+for (const aspect of [0, 1, 3]) {
+  const w = crew.worldFor(["api", "web"], aspect), t = w.meetTable;
+  const chairs = [...w.meetingSpots, w.meetSeats.yoda, w.meetSeats.sara].map((c) => ({ x: c.x, y: c.y, face: c.face }));
+  let slid = 0, bad = 0;
+  for (let i = 0; i < 8; i++) for (let j = 0; j < 8; j++) {
+    if (i === j) continue;
+    const raw = [chairs[i], chairs[j]], placed = draw.placeLaptops(w, raw);
+    const was = raw.map((l) => box(w, l)), now = placed.map((l) => box(w, l));
+    if (over(now[0], now[1])) bad++;
+    for (let n = 0; n < 2; n++) {
+      const a = was[n], b = now[n], o = now[1 - n];
+      const same = r(a.x0) === r(b.x0) && r(a.y0) === r(b.y0);
+      // Never shrunk, and never moved off its own edge of the table.
+      if (r(a.x1 - a.x0) !== r(b.x1 - b.x0) || r(a.y1 - a.y0) !== r(b.y1 - b.y0) || r(a.x0) !== r(b.x0)) bad++;
+      const should = side(raw[n]) && over(a, was[1 - n]);
+      if (!should) { if (!same) bad++; continue; }
+      slid++;
+      const towards = Math.sign(t.y + t.h / 2 - (a.y0 + a.y1) / 2) === Math.sign(b.y0 - a.y0);
+      const clear = r(b.y0 > o.y0 ? b.y0 - o.y1 : o.y0 - b.y1);
+      if (!towards || clear !== 1 || Math.abs(b.y0 - a.y0) > 6 || b.y0 < t.y || b.y1 > t.y + t.h) bad++;
+    }
+  }
+  out.push(slid + ":" + bad);
+}
+console.log(out.join(" "));'
+  [ "$status" -eq 0 ]
+  # Four chair pairs overlap, each tried in both orders.
+  [ "$output" = "8:0 8:0 8:0" ]
+}
+
+@test "in the four-person meeting the side laptop slides up, clear of the bottom one, which stays" {
+  run draw_js "$BOXES"'
+const T = (name, role) => ({address: "t-" + name, name, state: "live", status: "idle", labels: {crew: "w", role, meeting: "1"}});
+const L = crew.layoutCrew(crew.crewOf([T("yoda", "advisor"), T("sara", "teacher"), T("scofield", "coordinator"), T("sheba", "coder")], "w"), ["api"]);
+const raw = L.people.filter((p) => p.laptop).map((p) => ({ id: p.id, x: p.x, y: p.y, face: p.face }));
+const was = raw.map((l) => box(L, l)), placed = draw.placeLaptops(L, raw), now = placed.map((l) => box(L, l));
+const moved = (i) => [r(now[i].x0 - was[i].x0), r(now[i].y0 - was[i].y0)].join(",");
+console.log(raw.map((l) => l.id + ":" + l.face).join(" "), over(was[0], was[1]), over(now[0], now[1]), moved(0), moved(1), r(now[1].y0 - now[0].y1));'
+  [ "$status" -eq 0 ]
+  [ "$output" = "yoda:w sara:n true false 0,-3.4 0,0 1" ]
+}
+
+@test "a side laptop by a top chair slides down, and no side laptop slides further than 6" {
+  run draw_js '
+const W = { meetTable: { x: 100, y: 40, w: 40, h: 36 } };
+const slideOf = (top) => +(draw.placeLaptops(W, [{ x: 95, y: 50, face: "e", lit: true }, top])[0].slide || 0).toFixed(2);
+// A top chair as the office has it (8 from the table), then one close enough that its laptop lies much deeper.
+console.log(slideOf({ x: 109, y: 32, face: "s", lit: true }), slideOf({ x: 109, y: 35, face: "s", lit: true }));'
+  [ "$status" -eq 0 ]
+  [ "$output" = "5.4 6" ]
+}
+
+@test "the night pool of a slid laptop slides with it" {
+  run draw_js '
+const w = crew.worldFor(["api"]), t = w.meetTable;
+const laps = draw.placeLaptops(w, [{ x: t.x + 45, y: t.y + 26, face: "w", lit: true }, { x: t.x + 31, y: t.y + 46, face: "n", lit: false }]);
+const pool = draw.nightLayers(w, [], laps)[1].ops.find((o) => o.fill === draw.PAL.work + "0f");
+const ys = pool.cmds.filter((c) => c.length > 1).map((c) => c[2]);
+const shapes = draw.laptopShapes(w, laps[0]);
+console.log(+((Math.min(...ys) + Math.max(...ys)) / 2 - t.y).toFixed(2), +(shapes[0].y + shapes[0].h / 2 - t.y).toFixed(2));'
+  [ "$status" -eq 0 ]
+  # The pool's centre and the deck's middle, down from the table's top edge: 26 less the slide of 3.4.
+  [ "$output" = "22.6 22.6" ]
 }
