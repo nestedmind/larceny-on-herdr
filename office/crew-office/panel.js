@@ -10,7 +10,7 @@ import { terminals, exec, home, appHome } from "herdr";
 import { bustEl, iconEl } from "./draw.js";
 import { imagePath, photoDirs, placement, scanPhotos, squareOf, thumbsCall } from "./photos.js";
 import { chipsFor, emojiFile, normalise, ownerHas, pngIsSize, pxFor, readStore, REACTIONS, seenId, stripReactionLines, toggleOwner, markTold, mergeStores, ownerWriteCall, withReactionLines } from "./reactions.js";
-import { activityDiff, avatarName, blockedCount, cardRows, clock, copyAll, displayName, copyText, ownerName, enterAction, feedRows, fetchKey, groupLog, markdownOf, parseTranscript, rowSpace, pushFeed, SEND_HINT, sendBlock, speaker, tellCall, tellError, rejectOutcome, tellOutcome, transcriptCall, viaMark, withPending } from "./chat.js";
+import { activityDiff, avatarName, blockedCount, cardRows, clock, copyAll, displayName, copyText, ownerName, enterAction, feedRows, fetchKey, groupLog, markdownOf, parseTranscript, rowSpace, pushFeed, SEND_HINT, sendBlock, speaker, tellCall, tellError, rejectOutcome, tellOutcome, transcriptCall, viaMark, withPending, splitCode } from "./chat.js";
 // How many of the newest rows' reactions the log follows (see chatLog).
 const FOLLOW_ROWS = 3;
 // How long after a new newest row the log asks to reveal it again (see chatLog).
@@ -60,6 +60,8 @@ export class Panel {
     this.tab = "chat"; // "chat" or "activity"
     this.hover = null; // the log row under the pointer: its Copy shows
     this.copied = null; // the row whose Copy was just clicked
+    this.codeHover = null; // the code block under the pointer: its Copy shows
+    this.picks = new Map(); // the highlighted text in the log: view id -> { key (its row), part, text }
     this.menu = null; // the right-click menu open now: { kind, key, text, x, y, items }
     this.rightFor = null; // what the right press under the pointer is on, until the panel root's handler opens its menu
     this.last = new Map(); // each box's text after its last change
@@ -100,6 +102,8 @@ export class Panel {
       this.logEnd = null;
       this.hover = null;
       this.copied = null;
+      this.codeHover = null;
+      this.picks.clear();
       this.owner = [];
       this.agentR = [];
       this.ownerFor = null;
@@ -454,13 +458,59 @@ export class Panel {
     if (!target) { this.closeMenu(cx); return; }
     const p = (e && e.local_position) || { x: 0, y: 0 };
     const box = target.kind === "box";
-    const items = box ? this.boxItems(target.sel, cx) : [{ id: "copy", label: "Copy message", enabled: true }];
+    const items = box ? this.boxItems(target.sel, cx) : [{ id: "copy", label: "Copy", enabled: true }];
+    // A row's Copy takes its highlight as it is now: the click on the menu item may clear it.
+    const text = box ? undefined : this.highlighted(target.key) || target.text;
     const h = items.length * MENU_ROW + 2 * MENU_PAD + 2;
     // The box is at the bottom of the panel, so its menu opens upward from the pointer; one is kept inside the panel.
     const x = Math.max(0, Math.min(p.x, this.width - MENU_W));
     const y = Math.max(0, box ? p.y - h : p.y);
-    this.menu = { kind: target.kind, key: target.key, text: target.text, sel: target.sel, value: target.value, x, y, items };
+    this.menu = { kind: target.kind, key: target.key, text, sel: target.sel, value: target.value, x, y, items };
     cx.notify();
+  }
+
+  // The text highlighted in a row, "" for none. A highlight that ran over several of the row's parts is joined in
+  // their order, a line apart.
+  highlighted(key) {
+    return [...this.picks.values()].filter((p) => p.key === key).sort((a, b) => a.part - b.part).map((p) => p.text).join("\n");
+  }
+
+  // One Markdown view of row `key`, its `part`th. herdr-app 0.1.18 says what is highlighted in it
+  // (on_selection_change); an older one has no such method, and Copy then takes the whole message.
+  textView(viewId, src, key, part, t) {
+    const view = TextView.markdown(viewId, src).selectable(true).font_family(FONT).text_size(14).line_height("20px").text_color(t.foreground);
+    try {
+      view.on_selection_change((s) => {
+        if (s && s.text) this.picks.set(viewId, { key, part, text: s.text });
+        else this.picks.delete(viewId);
+      });
+    } catch (_) { /* herdr-app before 0.1.18 */ }
+    return view;
+  }
+
+  // Where a code block's chip sits, from its right edge. Its top right corner, except in the first block of a turn
+  // with no name row: the message's own chip (24 px, or the reaction bar's 182) is there, so it sits left of that.
+  codeChipRight(part, head, bar) {
+    return part > 0 || head ? 6 : bar ? 190 : 34;
+  }
+
+  // A message's body. One with fenced code blocks is drawn in parts, so that each block can be hovered and shows a
+  // Copy of its own, which takes the block's code alone.
+  messageBody(m, id, key, head, bar, t) {
+    const parts = splitCode(markdownOf(m));
+    if (parts.length === 1 && parts[0].code === null) return this.textView(`msg-${id}`, parts[0].src, key, 0, t);
+    return v_flex().w_full().min_w(0).gap(8).children(parts.map((p, n) => {
+      const view = this.textView(`msg-${id}-${n}`, p.src, key, n, t);
+      if (p.code === null) return view;
+      const code = `code-${id}-${n}`;
+      const done = this.copied === code;
+      return div().id(code).relative().w_full()
+        .on_hover((h, c) => { const was = this.codeHover; if (h) this.codeHover = code; else if (this.codeHover === code) this.codeHover = null; if (this.codeHover !== was) c.notify(); })
+        .child(view)
+        // The backing is solid: the chip's hover colour is see-through, and the block's language label is under it.
+        .when(this.codeHover === code || done, (el) => el.child(div().absolute().top(6).right(this.codeChipRight(n, head, bar)).rounded(5).bg(t.popover)
+          .child(this.copyChip(`copy-${code}`, done, (_e, c) => { c.stop_propagation(); this.copy(code, p.code, c); }, t))));
+    }));
   }
 
   // Cut and Copy need a selection; Paste needs text on the clipboard.
@@ -663,7 +713,7 @@ export class Panel {
     const on = this.tab === name;
     return h_flex().id(id).px(8).py(4).gap(6).items_center().text_size(12).font_semibold().cursor_pointer()
       .text_color(on ? t.foreground : t.muted).border_b(2).border_color(on ? t.foreground : "#00000000")
-      .on_click((_e, c) => { this.tab = name; this.logEnd = null; this.feedEnd = null; c.notify(); })
+      .on_click((_e, c) => { this.tab = name; this.logEnd = null; this.feedEnd = null; this.picks.clear(); c.notify(); })
       .child(label)
       .when(badge > 0, (el) => el.child(div().px(5).h(16).flex().items_center().rounded_full().bg(t.blocked).text_size(11).text_color(t.canvas).child(String(badge))));
   }
@@ -679,10 +729,12 @@ export class Panel {
       const who = speaker(m, a.name, this.person());
       const mine = m.role === "user" && !m.launch;
       const stamp = m.pending ? (m.unsure ? "Not confirmed" : "Sending…") : m.ts ? clock(new Date(m.ts)) : "";
+      const key = `m-${id}`;
+      // The agent's own messages get the reaction bar; every other row keeps the Copy chip alone.
+      const bar = m.role === "assistant" && !m.pending && !!m.id;
       const body = m.launch
         ? div().text_size(12).text_color(t.muted).whitespace_normal().child(`Launch prompt · ${markdownOf(m)}`)
-        : TextView.markdown(`msg-${id}`, markdownOf(m)).selectable(true).font_family(FONT).text_size(14).line_height("20px").text_color(t.foreground);
-      const key = `m-${id}`;
+        : this.messageBody(m, id, key, head, bar, t);
       const hovered = this.hover === key || this.copied === key;
       // Maya's spacing (changes-p1.md, Round 2): a new speaker starts 16 px under the last turn, a grouped turn 4 px;
       // 4 px between the name row and the body; 10 px between photo and text (8 at 24 px). Matt's band is 8 px
@@ -706,8 +758,6 @@ export class Panel {
         .child(text)
         .when(hovered && !m.launch, (el) => {
           const onCopy = (_e, c) => this.copy(key, copyText(m), c);
-          // The agent's own messages get the reaction bar; every other row keeps the Copy chip alone.
-          const bar = m.role === "assistant" && !m.pending && !!m.id;
           return el.child(div().absolute().top(2).right(12)
             .child(bar ? this.reactBar(id, m, this.copied === key, onCopy, t) : this.copyChip(`copy-${id}`, this.copied === key, onCopy, t)));
         });

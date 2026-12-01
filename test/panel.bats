@@ -264,6 +264,38 @@ console.log(JSON.stringify(chat.copyAll(turns, "Scofield")));'
   [ "${lines[1]}" = '"Owner · 10:05\nHi **there**\n\nScofield\na\n\n- b\n\nOwner\nlater"' ]
 }
 
+@test "panel: a message with no code block stays one part, as written" {
+  run chat_js '
+for (const md of ["**hi** `x`\n\n- a", "a ``` b", "```not`a fence```", "    ```\n    indented code\n    ```"]) {
+  const p = chat.splitCode(md);
+  console.log(p.length === 1 && p[0].src === md && p[0].code === null);
+}'
+  [ "$status" -eq 0 ]
+  [ "$output" = $'true\ntrue\ntrue\ntrue' ]
+}
+
+@test "panel: fenced blocks are parts of their own, whose code has no fences and no language tag" {
+  run chat_js '
+console.log(JSON.stringify(chat.splitCode("a\n\n```sh title\nls -l\n\n  x\n```\nb")));
+console.log(JSON.stringify(chat.splitCode("````md\n```\nin\n```\n````").map((p) => p.code)));
+console.log(JSON.stringify(chat.splitCode("~~~\n```\n~~~\n```\nopen\n").map((p) => p.code)));
+console.log(JSON.stringify(chat.splitCode("```\r\none\r\ntwo\r\n```").map((p) => p.code)));'
+  [ "$status" -eq 0 ]
+  [ "${lines[0]}" = '[{"src":"a","code":null},{"src":"```sh title\nls -l\n\n  x\n```","code":"ls -l\n\n  x"},{"src":"b","code":null}]' ]
+  [ "${lines[1]}" = '["```\nin\n```"]' ]
+  [ "${lines[2]}" = '["```","open"]' ]
+  [ "${lines[3]}" = '["one\ntwo"]' ]
+}
+
+@test "panel: a block inside a list item loses the item's indent, and so does the item's text after it" {
+  run chat_js '
+console.log(JSON.stringify(chat.splitCode("1. Run:\n\n   ```sh\n   if x; then\n     y\n   fi\n   ```\n\n   Then wait.\n2. Next")));
+console.log(JSON.stringify(chat.splitCode("- a\n  - b\n\n    ```\n    deep\n    ```").map((p) => p.code)));'
+  [ "$status" -eq 0 ]
+  [ "${lines[0]}" = '[{"src":"1. Run:","code":null},{"src":"```sh\nif x; then\n  y\nfi\n```","code":"if x; then\n  y\nfi"},{"src":"Then wait.\n2. Next","code":null}]' ]
+  [ "${lines[1]}" = '[null,"deep"]' ]
+}
+
 @test "panel: markdown goes to the text view as written, with nothing dropped or added" {
   run chat_js '
 const md = "**bold** `code`\n\n```js\nlet a = 1;\n```\n\n- one\n- two\n\n| a | b |\n|---|---|\n\n<div>raw</div> ~~x~~";
