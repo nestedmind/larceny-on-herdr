@@ -342,6 +342,112 @@ SH
   [ "$(head -n 1 "$D/order.log")" = notified ]
 }
 
+# While a background task runs, herdr keeps saying "working" after the turn has
+# ended (msg "1 shell still running") and never "done". What does change is the
+# step label, which loh's Stop hook sets to idle.
+
+# background_status: the status event of a turn that ended with a shell running.
+background_status() {
+  jq -nc '{jsonrpc:"2.0",method:"event",params:{type:"status",terminal:"t11",
+    data:{status:{app:"claude-code",state:"working",msg:"1 shell still running"}}}}' >>"$D/events.jsonl"
+}
+
+# step_events <step>...: label events for amy. As hc sends them, each carries all labels.
+step_events() {
+  local s
+  for s in "$@"; do
+    jq -nc --arg s "$s" '{jsonrpc:"2.0",method:"event",params:{type:"labels",terminal:"t11",
+      data:{labels:{crew:"demo",step:$s}}}}'
+  done >>"$D/events.jsonl"
+}
+
+# step_is <step>: the step label `hc get` shows for amy.
+step_is() {
+  local f
+  for f in "$D/get-t11.json" "$D/get-amy.json"; do
+    jq -c --arg s "$1" '.labels.step = $s' "$f" >"$f.new"
+    mv "$f.new" "$f"
+  done
+}
+
+snapshot_event() { jq -nc '{terminals:[{address:"t11",name:"amy"}]}' >"$D/events.jsonl"; }
+
+@test "a reply to Matt is read while a background task keeps the agent working" {
+  typed "run the tests in the background"
+  reply "Started, I will tell you."
+  turn_end
+  agent_is working
+  step_is idle
+  status_events working
+  step_events "reading the prompt" "running a command"
+  background_status
+  step_events idle
+  watch_once
+  [ "$(spoken)" = "amy|Started, I will tell you." ]
+}
+
+@test "a reply to another agent is not read while a background task runs" {
+  from_agent "run the tests"
+  reply "Started."
+  turn_end
+  agent_is working
+  step_events "reading the prompt"
+  background_status
+  step_events idle
+  watch_once
+  [ -z "$(spoken)" ]
+}
+
+@test "later labels and the done after the background task do not read the reply again" {
+  typed "hello"
+  reply "Hi."
+  turn_end
+  step_events "reading the prompt" idle idle
+  step_events "reading the prompt" idle
+  status_events working done idle
+  watch_once
+  [ "$(spoken)" = "amy|Hi." ]
+}
+
+@test "a step label that was idle when the watch started is not a turn ending" {
+  typed "hello"
+  reply "Hi."
+  agent_is working
+  step_is idle
+  snapshot_event
+  step_events idle
+  watch_once
+  [ -z "$(spoken)" ]
+}
+
+@test "the next turn after a watch that started on an idle step is read" {
+  typed "hello"
+  reply "Hi."
+  agent_is working
+  step_is idle
+  snapshot_event
+  step_events "reading the prompt" idle
+  watch_once
+  [ "$(spoken)" = "amy|Hi." ]
+}
+
+@test "an old reply is not read when the step turns idle" {
+  TS=2026-01-01T00:00:00.000Z
+  typed "hello"
+  reply "Hi."
+  step_events "reading the prompt" idle
+  watch_once
+  [ -z "$(spoken)" ]
+}
+
+@test "a step label other than idle does not read" {
+  typed "hello"
+  reply "Hi."
+  step_events "reading the prompt" "running tests" "editing idle"
+  watch_once
+  [ -z "$(spoken)" ]
+}
+
 @test "a loh speak that fails does not end the watch" {
   echo 'exit 1' >"$PLUGIN_TREE/lib/loh/speak.sh"
   typed "hello"

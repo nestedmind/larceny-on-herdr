@@ -26,7 +26,9 @@
 # read in that agent's voice with `loh speak`; messages between agents are not
 # read. `loh transcript --turn` says which turns are Matt's. A turn ends at a
 # status event of done or idle (done turning into idle is Matt looking, not a
-# new turn); each reply is read once, and only while it is recent
+# new turn), or when the step label changes to idle (the plugin's Stop hook,
+# hooks/status-card.sh): while a background task runs, the status stays working
+# after the turn has ended. Each reply is read once, and only while it is recent
 # (LOH_REPLY_FRESH seconds, default 120). A final message not yet written when
 # the event arrives is looked for again, LOH_TURN_TRIES times (default 6), half a
 # second apart. Each lookup runs in the background, so it never holds back a
@@ -126,8 +128,9 @@ capitalise() {
 }
 
 # State per terminal lives in variables B_<key> (1 while a block has been
-# announced), N_<key> (last note seen) and T_<key> (last turn state seen), key = address with non-alphanumerics
-# replaced by "_".
+# announced), N_<key> (last note seen), T_<key> (last turn state seen) and
+# S_<key> (last step seen: "idle" or "busy"), key = address with
+# non-alphanumerics replaced by "_".
 key_of() { printf '%s' "${1//[^A-Za-z0-9]/_}"; }
 
 forget() {
@@ -136,6 +139,7 @@ forget() {
   printf -v "B_$k" '%s' ""
   printf -v "N_$k" '%s' ""
   printf -v "T_$k" '%s' ""
+  printf -v "S_$k" '%s' ""
 }
 
 # read_aloud <name> <key>: read the final message of <name>'s last turn, if Read
@@ -184,10 +188,23 @@ turn_state() {
   read_aloud "$CHECKED_NAME" "$k" </dev/null &
 }
 
+# step_state <address> <idle|busy>: note the step a labels event carries, and
+# read the reply when it turns idle. A labels event carries every label, so only
+# the change to idle ends a turn.
+step_state() {
+  local k sv prev
+  k="$(key_of "$1")"
+  sv="S_$k"
+  prev="${!sv:-}"
+  printf -v "$sv" '%s' "$2"
+  [[ "$2" == "idle" && "$prev" != "idle" ]] || return 0
+  read_aloud "$CHECKED_NAME" "$k" </dev/null &
+}
+
 # check <address> <mode>: read the terminal and notify as needed. Mode "snap"
 # (the startup snapshot) records escalation notes without announcing them.
 check() {
-  local addr="$1" mode="$2" info k bv nv name state kind msg note body
+  local addr="$1" mode="$2" info k bv nv name state kind msg step note body
   CHECKED_NAME=""
   # The address comes from an event and goes to hc as a bare argument, so an
   # address starting with "-" would be read as an option. Real addresses are
@@ -201,16 +218,20 @@ check() {
     return 0
   fi
   local sep=$'\x1f'
-  IFS="$sep" read -r name state kind msg note < <(
+  IFS="$sep" read -r name state kind msg step note < <(
     jq -r '[ (.name // ""),
              (if .state == "live" then (.status.state // "") else "gone" end),
              (.status.kind // ""),
              ((.status.msg // "") | tostring | gsub("[\\r\\n]+"; " ")),
+             (if .labels.step == "idle" then "idle" else "busy" end),
              ((.labels.note // "") | tostring | gsub("[\\r\\n]+"; " ")) ] | join("\u001f")' <<<"$info" 2>/dev/null
   ) || return 0
   CHECKED_NAME="$name"
   # What had already finished when the snapshot was taken is not a turn ending.
-  [[ "$mode" != "snap" ]] || printf -v "T_$k" '%s' "$state"
+  if [[ "$mode" == "snap" ]]; then
+    printf -v "T_$k" '%s' "$state"
+    printf -v "S_$k" '%s' "$step"
+  fi
   [[ -n "$name" ]] || name="$addr"
   name="$(capitalise "$name")"
 
@@ -267,13 +288,17 @@ handle() {
         check "$addr" event
         [[ -z "$turn" ]] || turn_state "$addr" "$turn"
         ;;
+      lab)
+        check "$addr" event
+        step_state "$addr" "$turn"
+        ;;
       gone) forget "$addr" ;;
     esac
   done < <(jq -r '
     if type == "object" and .method == "event" then
       .params as $p
       | if ($p.type == "finished" or $p.type == "removed") then "gone\t\($p.terminal)"
-        elif $p.type == "labels" then "chk\t\($p.terminal)"
+        elif $p.type == "labels" then "lab\t\($p.terminal)\t\(if $p.data.labels.step? == "idle" then "idle" else "busy" end)"
         elif (($p.type // "") | tostring | test("status"))
           or (($p.data.status.state? // "") == "blocked")
           or (($p.data.state? // "") == "blocked")
