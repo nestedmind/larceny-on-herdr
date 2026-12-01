@@ -80,14 +80,16 @@ export const ROUTE = { id: "mahone", from: { room: "kitchen", spot: 0 }, to: { d
 // #206: the room signs hang at the top of each top-row room, and the office keeps a tag above someone at a top desk under its
 // room's sign (1 px clear of it). Where two such tags overlap, the second cannot stack above the first as the prototype does,
 // so it moves beside it: Maya's, beside Opemipo's in the leads room.
+// #223: the bottom row's room signs lie at the bottom middle of each room, and the office puts a tag that would cover one on the other
+// side of its person (above, for one below), as the replay in compare.mjs does for those at rest. That took the place of the tag
+// differences at the bottom (the tags the prototype pulls up inside the floor's edge) of two-repos-native, -16x9, -narrow, six-repos and idle-3-minutes.
 const known = (kase, list, ticket = "#29") => list.map(([id, field, off]) => ({ case: kase, check: "tags", id, field, off, ticket }));
 export const KNOWN = [
-  ...known("two-repos-native", [["x:t15", "x", 2], ["x:t17", "x", 2], ["x:t10", "y", 17.03], ["x:t11", "y", 57.03], ["x:t17", "y", 29.01], ["x:t13", "y", 97.03], ["dog", "y", 3]]),
+  ...known("two-repos-native", [["x:t15", "x", 2], ["x:t17", "x", 2], ["dog", "y", 3]]),
   ...known("two-repos-native", [["maya", "x", 41.01], ["maya", "y", 2.99]], "#206"),
-  ...known("two-repos-16x9", [["x:t13", "y", 1.29]]),
   ...known("two-repos-16x9", [["maya", "x", 25.8], ["maya", "y", 13.65]], "#206"),
-  ...known("two-repos-narrow", [["x:t10", "y", 1.11], ["x:t11", "y", 1.48], ["x:t17", "y", 1.11], ["x:t13", "y", 35.21]]),
-  ...known("six-repos", [["sara", "x", 2.32], ["x:t11", "y", 9.67], ["x:t13", "y", 49.67]]),
+  ...known("two-repos-narrow", [["x:t10", "y", 1.11], ["x:t17", "y", 1.11]]),
+  ...known("six-repos", [["sara", "x", 2.32]]),
   // The seating cases: the same tag stacking and clamping differences, in the rooms they stand in.
   ...known("seated-after-turn", [["dog", "y", 3]]),
   ...known("seated-after-turn", [["maya", "x", 41.01], ["maya", "y", 2.99]], "#206"),

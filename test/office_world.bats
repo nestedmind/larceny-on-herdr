@@ -418,6 +418,21 @@ console.log(r.get("a"), r.get("b"), r.get("c"), r.get("d"), r.get("e"));'
   [ "$output" = "100 118 27 45 10" ]
 }
 
+@test "a tag that would lie on an avoided rect goes to the other side of its person, stacked there, and one clear of it stays" {
+  run crew_js "$HELPERS"'
+const sign = [{x: 100, y: 270, w: 50, h: 14}];
+// a: below its person at 264, on the sign: it takes its place above (y 205). b: left of the sign: unmoved. c: also on the sign, with a above
+// it at 205: stacked up past a, to 205 - 17 - 1. d: on the sign with no alt given: stays.
+const r = crew.stackTags([
+  {id: "a", x: 110, y: 273, w: 60, h: 17, up: false, avoid: sign, alt: 205},
+  {id: "b", x: 20, y: 273, w: 60, h: 17, up: false, avoid: sign, alt: 205},
+  {id: "c", x: 120, y: 274, w: 60, h: 17, up: false, avoid: sign, alt: 205},
+  {id: "d", x: 100, y: 275, w: 60, h: 17, up: false, avoid: sign}]);
+console.log(["a", "b", "c", "d"].map((i) => r.get(i)).join(" "));'
+  [ "$status" -eq 0 ]
+  [ "$output" = "205 273 187 275" ]
+}
+
 @test "an up tag with bounds still stacks upwards where there is room, and moves sideways where there is none or a block is in the way" {
   run crew_js "$HELPERS"'
 const bounds = {top: 4, left: 2, right: 500};

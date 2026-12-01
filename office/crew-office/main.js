@@ -1311,7 +1311,8 @@ export default class CrewOffice extends View {
     // someone walking has theirs just below them, carried by the same chain as the figure, so it stays
     // with them and never trails or jumps.
     const meet = L.rooms.find((r) => r.kind === "meet");
-    const sized = L.people.map((p) => {
+    const bottomSigns = L.rooms.filter((r) => r.row === "bottom").map((r) => { const s = roomNameBox(r, k); return { x: s.x, y: s.y, w: s.w, h: s.h }; });
+    const sized =L.people.map((p) => {
       const a = p.agent;
       const where = a ? [a.repo, a.pr, a.round].some(Boolean) : false;
       const h = a ? 4 + 13 + 11 + (where ? 11 : 0) + (a.withMatt ? 13 : 0) : 17;
@@ -1334,7 +1335,9 @@ export default class CrewOffice extends View {
       const under = sign ? sign.y + sign.h + 1 : 0;
       const bounds = up && p.place === "meeting" ? { top: under, left: u(meet.x) + 2, right: u(meet.x + meet.w) - w - 2, floor: { left: 2, right: u(L.W) - w - 2 } }
         : up && room ? { top: under, left: lo, right: Math.max(lo, hi) } : undefined;
-      return { id: p.id, p, w, h, m, up, bounds, x: left, y: up ? u(m.y - 10) - h : u(m.y + 9) };
+      // Anyone else's tag may not cover a bottom-row room's sign (they hang low, at the bottom wall): it goes to the other side of
+      // its person (above one it hung below), where the sign is not.
+      return { id: p.id, p, w, h, m, up, bounds, avoid: bounds ? undefined : bottomSigns, alt: up ? u(m.y + 9) : u(m.y - 10) - h, x: left, y: up ? u(m.y - 10) - h : u(m.y + 9) };
     });
     const screen = wallScreen(L);
     const tops = stackTags(sized.filter((s) => !s.m.walking), [{ x: u(screen.x), y: u(screen.y), w: u(screen.w), h: u(screen.h), soft: true }]);

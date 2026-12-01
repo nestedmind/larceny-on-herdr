@@ -293,7 +293,7 @@ console.log(JSON.stringify(g.el().node.kids[0].node.path.cmds[0]));'
   [ "$output" = '["move_to",3,6]' ]
 }
 
-@test "the leads, meeting and repo rooms' names are signs at their top middle, and the bottom row's names stay at their corners" {
+@test "the top row's names are signs at their top middle, and the bottom row's at their bottom middle, 3 units up" {
   run draw_js '
 const world = (await import("./crew.mjs")).worldFor(["api", "web"]);
 const k = 2;
@@ -301,14 +301,51 @@ const out = draw.labels(world, k, 10).map((e) => e.node);
 const find = (text) => out.find((n) => n.kids.includes(text));
 const sign = (text) => { const n = find(text); return [n.props.left[0], n.props.top[0], n.props.h[0]].join(","); };
 console.log(["API", "WEB", "LEADS", "MEETING"].map(sign).join(" "));
-const kitchen = find("KITCHEN");
-console.log(kitchen.props.left[0], kitchen.props.top[0], out.some((n) => n.kids.includes("api")));'
+console.log(["OWNER", "KITCHEN", "LOUNGE", "PING PONG", "REST ROOM"].map(sign).join(" "));
+console.log(out.some((n) => n.kids.includes("api")));'
   [ "$status" -eq 0 ]
   # Centred on rooms 110, 110, 150 and 110 wide (at x 0, 110, 220 and 370, so with middles at 55, 165, 295 and 425) and 3
   # units down, at 2 px a unit; each sign is as wide as its text (size 9: 0.62 an em a letter, and 12 across) and 14 high.
   # API: 110 - 28.74 / 2, WEB: 330 - 28.74 / 2, LEADS: 590 - 39.9 / 2, MEETING: 850 - 51.06 / 2.
   [ "${lines[0]}" = "95.63,6,14 315.63,6,14 570.05,6,14 824.47,6,14" ]
-  [ "${lines[1]}" = "204 356 false" ]
+  # The bottom row's rooms (96, 100, 104, 96 and 84 wide, from x 0) have middles 48, 146, 248, 348 and 438; their signs end 3
+  # units above the floor's bottom (288), so at 2 px a unit they end at 570 and, 14 high, start at 556.
+  # OWNER (5 letters, 39.9 wide): 96 - 19.95. KITCHEN (7, 51.06): 292 - 25.53. LOUNGE (6, 45.48): 496 - 22.74.
+  # PING PONG (9, 62.22): 696 - 31.11. REST ROOM (9, 62.22): 876 - 31.11.
+  [ "${lines[1]}" = "76.05,556,14 266.47,556,14 473.26,556,14 664.89,556,14 844.89,556,14" ]
+  [ "${lines[2]}" = "false" ]
+}
+
+@test "no furniture is drawn under a bottom-row room's sign, on any pane from the plan's own size up" {
+  run draw_js '
+const crew = await import("./crew.mjs");
+const floorOf = new Set([draw.PAL.wall, draw.PAL.window, draw.PAL.oak, draw.PAL.oakLine, draw.PAL.slate, draw.PAL.slateLine, draw.PAL.cream, draw.PAL.cream2,
+  draw.PAL.green, draw.PAL.greenLine, draw.PAL.purple, draw.PAL.purpleLine, draw.PAL.teal, draw.PAL.tealLine, draw.PAL.corr, draw.PAL.corrLine, draw.PAL.runner, draw.PAL.runnerEdge]);
+const box = (o) => {
+  if (o.div) return { x0: o.div.x, y0: o.div.y, x1: o.div.x + o.div.w, y1: o.div.y + o.div.h };
+  const pts = o.cmds.filter((c) => c.length >= 3).map((c) => [c[c.length - 2], c[c.length - 1]]);
+  return { x0: Math.min(...pts.map((p) => p[0])), y0: Math.min(...pts.map((p) => p[1])), x1: Math.max(...pts.map((p) => p[0])), y1: Math.max(...pts.map((p) => p[1])) };
+};
+const bad = new Set();
+let seen = 0;
+for (const repos of [["api"], ["api", "web"], ["api", "web", "docs", "ops", "site"]]) for (const aspect of [0, 1.2, 1.7, 2.6]) for (const k of [1, 1.5, 2, 3.5]) {
+  const L = crew.layoutCrew([], repos, aspect, {});
+  const g = draw.floorLayer(L, k);
+  g.build();
+  const items = g.ops.filter((o) => !floorOf.has(o.fill.slice(0, 7)));
+  for (const r of L.rooms.filter((q) => q.row === "bottom")) {
+    const s = draw.roomNameBox(r, k);
+    const sign = { x0: s.x / k, x1: (s.x + s.w) / k, y0: s.y / k, y1: (s.y + s.h) / k };
+    seen++;
+    for (const o of items) {
+      const b = box(o);
+      if (b.x0 < sign.x1 && sign.x0 < b.x1 && b.y0 < sign.y1 && sign.y0 < b.y1) bad.add(r.kind + ":" + o.fill + ":" + [b.x0, b.y0, b.x1, b.y1].map((v) => Math.round(v * 10) / 10).join("/") + "@" + k);
+    }
+  }
+}
+console.log(seen, [...bad].join(" ") || "clear");'
+  [ "$status" -eq 0 ]
+  [ "$output" = "240 clear" ]
 }
 
 @test "every walk between any two desk seats or room spots, as the renderer draws it, crosses a wall only through a door" {

@@ -1488,6 +1488,8 @@ export function layoutCrew(crew, repoList = [], aspect = 0, opts = {}) {
  * nearest the one it wanted, beside what is in the way, at its own height or at `top`. A `soft` block is kept off only
  * where such a place leaves it clear; where none does, the tag may lie on it. The x leaves its range, for the wider one
  * in `floor` {left, right}, only where it could not otherwise be clear of the other tags and the blocks that are not soft.
+ * An item without `bounds` may have `avoid`, a list of such rects it may not cover, and `alt`, the y it would have on the other
+ * side of its person: where stacking leaves it on one of them, it takes `alt` instead (stacked there, away from the first side), if that is clear.
  * Returns each tag's y by id; `.x` holds the x of each tag by id.
  */
 export function stackTags(items, blocks = []) {
@@ -1502,6 +1504,17 @@ export function stackTags(items, blocks = []) {
       const hit = under(x, y, placed);
       if (!hit) break;
       y = t.up ? hit.y - t.h - 1 : hit.y + hit.h + 1;
+    }
+    // A tag with `avoid` (rects it may not cover: the bottom row's signs) and `alt` (its y on the other side of its person)
+    // that came to lie on one goes to the other side, stacked there against the tags already placed.
+    if (!t.bounds && t.avoid && under(x, y, t.avoid) && t.alt !== undefined) {
+      let alt = t.alt;
+      for (let n = 0; n < 8; n++) {
+        const hit = under(x, alt, placed);
+        if (!hit) break;
+        alt = t.up ? hit.y + hit.h + 1 : hit.y - t.h - 1;
+      }
+      if (!under(x, alt, t.avoid)) y = alt;
     }
     const b = t.bounds;
     if (b) {

@@ -492,7 +492,8 @@ export function floorLayer(world, k, mod = () => "crew-office") {
   edge(meet, meet.x0 + meet.w0 - 8, 108, () => plant(g, meet.x0 + meet.w0 - 8, 108, 4.5));
   // Matt's desk near the entrance
   const md = world.mattDesk;
-  mid(matt, () => { g.rr(8, 240, 50, 36, 6, PAL.sage); g.rr(13, 245, 40, 26, 4, PAL.cream); });
+  // (the rug ends at 268, clear of the room's sign, which at the plan's own size reaches up to 273)
+  mid(matt, () => { g.rr(8, 232, 50, 36, 6, PAL.sage); g.rr(13, 237, 40, 26, 4, PAL.cream); });
   chairDot(g, md.seat.x, md.seat.y);
   g.rr(md.x, md.y, md.w, md.h, 2, PAL.desk);
   g.rr(md.cx - 16, md.y + 2, 14, 3, 1, PAL.monitor); g.rr(md.cx + 2, md.y + 2, 14, 3, 1, PAL.monitor);
@@ -522,13 +523,14 @@ export function floorLayer(world, k, mod = () => "crew-office") {
     [[210, 228, PAL.pouf1], [272, 228, PAL.pouf2], [226, 258, PAL.pouf3], [254, 258, PAL.pouf1], [284, 200, PAL.pouf2]].forEach(([x, y, c]) => g.circ(x, y, 5.6, c));
   });
   g.ell(world.bed.x, world.bed.y, 11, 8, PAL.dogbed); g.ell(world.bed.x, world.bed.y, 8, 5.6, PAL.dogbedIn);
-  edge(lounge, 205, 278, () => plant(g, 205, 278, 5)); edge(lounge, 222, 279, () => shelf(g, 222, 279, 30, 6));
+  edge(lounge, 205, 278, () => plant(g, 205, 278, 5)); edge(lounge, 270, 279, () => shelf(g, 270, 279, 28, 6));
   // ping pong
   mid(pong, () => {
     g.rr(327, 213, 42, 24, 2, PAL.pong);
     [[327, 213, 42, 0.7], [327, 236.3, 42, 0.7], [327, 213, 0.7, 24], [368.3, 213, 0.7, 24], [327, 224.7, 42, 0.5], [347.5, 210, 1.2, 30]].forEach(([x, y, w, h]) => g.rect(x, y, w, h, PAL.white));
   });
-  edge(pong, 306, 276, () => shelf(g, 306, 276, 46, 7)); edge(pong, 356, 276, () => shelf(g, 356, 276, 34, 7));
+  // the shelves keep to the two corners, leaving the middle of the bottom wall to the room's sign
+  edge(pong, 304, 276, () => shelf(g, 304, 276, 17, 7)); edge(pong, 375, 276, () => shelf(g, 375, 276, 17, 7));
   edge(pong, 388, 170, () => plant(g, 388, 170, 4.5));
   // rest room
   world.spots.rest.forEach((p) => { g.rr(p.x - 12, p.y - 9, 24, 15, 4, PAL.bean); g.rr(p.x - 11, p.y - 8, 7, 13, 3, PAL.fridge); });
@@ -556,30 +558,26 @@ export function agentsRunning(n) {
 
 const labelSize = (k) => Math.max(8, Math.min(11, 5 * k));
 
-// The rooms of the top row: each has its name as a sign at its top middle.
-const SIGNED = ["repo", "leads", "meet"];
-/** How far down the floor, in world units, a top-row room's sign hangs: in the top wall's own band, over its window. */
+// Every room has its name as a sign at the middle of its outer wall: the top row's at the top, the bottom row's at the bottom.
+/** How far in from the floor's edge, in world units, a room's sign lies: in the outer wall's own band, over its window. */
 export const SIGN_TOP = 3;
 
 /** The text of a room's name as it is drawn: in capitals, whole. */
 export const roomNameText = (r) => r.label.toUpperCase();
 
 /**
- * A room's name: where its pill lies, in floor px. In the top row (the repo rooms, the leads room and the meeting room)
- * it is a sign at the room's top middle, centred, SIGN_TOP units down; one wider than its room is cut to the room's width
- * (`cut`), and is ended with an ellipsis there. The bottom row's names sit at their corners, as before.
+ * A room's name: where its pill lies, in floor px. It is a sign centred on the room: in the top row (the repo rooms, the
+ * leads room and the meeting room) at the top, SIGN_TOP units down; in the bottom row at the bottom, its lower edge SIGN_TOP
+ * units above the floor's bottom. One wider than its room is cut to the room's width (`cut`), and is ended with an ellipsis there.
  */
 export function roomNameBox(r, k) {
   const size = Math.max(7, labelSize(k) - 1);
   const full = pillW(roomNameText(r), size);
-  if (SIGNED.includes(r.kind)) {
-    const w = Math.min(full, Math.max(0, r.w * k - 4));
-    return { x: (r.x + r.w / 2) * k - w / 2, y: SIGN_TOP * k, w, h: size + 5, size, cut: w < full };
-  }
-  const at = { kitchen: [6, 178], lounge: [8, 161.5], matt: [18, 172], pong: [6, 166], rest: [6, 166] };
-  const [dx, dy] = at[r.kind] || [6, 6];
-  const s = shiftOf(r, 0, 0);
-  return { x: (r.x0 + dx + s.dx) * k, y: (dy + s.dy) * k, w: full, h: size + 5, size, cut: false };
+  const w = Math.min(full, Math.max(0, r.w * k - 4));
+  const h = size + 5;
+  // The bottom row's mirror of the top: the sign's lower edge is SIGN_TOP units above the floor's bottom, in the bottom wall's band.
+  const y = r.row === "bottom" ? (r.y + r.h - SIGN_TOP) * k - h : SIGN_TOP * k;
+  return { x: (r.x + r.w / 2) * k - w / 2, y, w, h, size, cut: w < full };
 }
 
 export function labels(world, k, crewCount) {
