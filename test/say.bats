@@ -368,6 +368,45 @@ SH
   grep -qxP 'label\tt9\tnote=undelivered:amy: with Matt' "$HC_LOG"
 }
 
+# A message Matt said by voice has no sender's card: its failure is spoken.
+spoken_recorder() {
+  export LOH_WORKSPACE="$BATS_TEST_TMPDIR/ws"
+  mkdir -p "$LOH_WORKSPACE/.loh"
+  printf 'printf "%%s|%%s\\n" "$1" "$2" >>"$HC_DIR/spoken"\n' >"$PLUGIN_TREE/lib/loh/speak.sh"
+}
+
+@test "with LOH_SAY_SPEAK_FAILURE a queued send that finds the target with Matt says so aloud" {
+  spoken_recorder
+  set_get idle 1
+  LOH_SAY_SPEAK_FAILURE=1 LOH_SAY_WORKER=1 run --separate-stderr "$LOH" say amy hi
+  [ "$status" -eq 4 ]
+  [ "$(cat "$HC_DIR/spoken")" = "loh|Amy is with you in another window" ]
+}
+
+@test "a spoken message that finally fails takes its thinking mark down" {
+  spoken_recorder
+  mkdir -p "$LOH_WORKSPACE/.loh/thinking"
+  echo 1 >"$LOH_WORKSPACE/.loh/thinking/amy"
+  printf '{"state":"finished","status":null,"labels":{}}\n' >"$HC_DIR/get.json"
+  LOH_SAY_SPEAK_FAILURE=1 LOH_SAY_WORKER=1 run --separate-stderr "$LOH" say amy hi
+  [ ! -e "$LOH_WORKSPACE/.loh/thinking/amy" ]
+}
+
+@test "with LOH_SAY_SPEAK_FAILURE any other final failure says the message did not arrive" {
+  spoken_recorder
+  printf '{"state":"finished","status":null,"labels":{}}\n' >"$HC_DIR/get.json"
+  LOH_SAY_SPEAK_FAILURE=1 LOH_SAY_WORKER=1 run --separate-stderr "$LOH" say amy hi
+  [ "$status" -eq 11 ]
+  [ "$(cat "$HC_DIR/spoken")" = "loh|Amy didn't get your message" ]
+}
+
+@test "without LOH_SAY_SPEAK_FAILURE a failed send speaks nothing" {
+  spoken_recorder
+  printf '{"state":"finished","status":null,"labels":{}}\n' >"$HC_DIR/get.json"
+  LOH_SAY_WORKER=1 run --separate-stderr "$LOH" say amy hi
+  [ ! -e "$HC_DIR/spoken" ]
+}
+
 @test "a foreground say that fails leaves no note" {
   printf '{"state":"finished","status":null,"labels":{}}\n' >"$HC_DIR/get.json"
   HC_TERMINAL_ID=t9 run --separate-stderr "$LOH" say amy hi

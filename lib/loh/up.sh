@@ -85,6 +85,13 @@ start_standing "$REVIEWER" reviewer larceny:reviewer larceny:adversarial-review 
   "You are the reviewer: coders message you by name when a PR is ready, and you review it against its ticket." \
   "$WS_AMY_ARGS"
 
+# The wake word's setting survives a restart: its listener is started again.
+# `resume` does nothing while the setting is off.
+if [[ -f "$LOH_ROOT/lib/loh/wake-word.sh" ]]; then
+  bash "$LOH_ROOT/lib/loh/wake-word.sh" resume ||
+    echo "loh: the wake word could not start listening again" >&2
+fi
+
 # loh watch (desktop notifications) runs as its own terminal. It is started
 # only when this install has the command, and it is not a Claude session, so
 # there is no idle wait and no prompt.

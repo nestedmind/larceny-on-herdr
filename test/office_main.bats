@@ -2175,9 +2175,150 @@ answer.out = "chime on\nvoice on\n"; await ping();
 console.log(label()); console.log(ids());'
   [ "$status" -eq 0 ]
   [ "${lines[0]}" = "🔊 Read aloud on" ]
-  [[ "${lines[1]}" == *lights,chime,read-aloud,voices,fullscreen* ]]
+  [[ "${lines[1]}" == *lights,chime,read-aloud,voices,listening,fullscreen* ]]
   [ "${lines[2]}" = "🔇 Read aloud off" ]
-  [[ "${lines[3]}" == *lights,chime,read-aloud,voices,fullscreen* ]]
+  [[ "${lines[3]}" == *lights,chime,read-aloud,voices,listening,fullscreen* ]]
+}
+
+# ---- the Listening switch of the wake word (ticket #201) ----
+
+# What the switch, its mark and its error line read, "-" for one that is not there.
+listening_look='
+const text = (name) => { const n = find(render(), name); return n ? all(n).flatMap((x) => x.kids).filter((k) => typeof k === "string").join("") : "-"; };
+const look = () => [text("listening"), text("listening-mark"), text("listening-error")].join(" | ");
+const settle = async () => { for (let i = 0; i < 6; i++) await Promise.resolve(); };
+const click = async () => { find(render(), "listening").props.on_click[0]({}, cx); await settle(); };'
+
+@test "Listening is off at first, with no mark; the ping's wake-word line shows it, listening or not" {
+  run office_js "$lights_ping$listening_look"'
+for (let i = 0; i < 14; i++) render();
+console.log(look());
+answer.out = "chime on\nvoice off\nwake-word on\n"; await ping(); console.log(look());
+answer.out = "chime on\nvoice off\nwake-word down\n"; await ping(); console.log(look());
+answer.out = "chime on\nvoice off\n"; await ping(); console.log(look());'
+  [ "$status" -eq 0 ]
+  [ "${lines[0]}" = "👂 Listening on | - | -" ]
+  [ "${lines[1]}" = "👂 Listening off | ● Listening | -" ]
+  [ "${lines[2]}" = "👂 Listening off | ○ Not listening | -" ]
+  [ "${lines[3]}" = "👂 Listening on | - | -" ]
+}
+
+@test "a ping that fails leaves the Listening mark as it was: the mic may well be on" {
+  run office_js "$lights_ping$listening_look"'
+answer.out = "chime on\nwake-word on\n"; await ping();
+answer.out = ""; await ping(); console.log(look());'
+  [ "$status" -eq 0 ]
+  [ "${lines[0]}" = "👂 Listening off | ● Listening | -" ]
+}
+
+@test "a click on Listening runs loh wake-word on|off, says it is starting, and then that it listens" {
+  run office_js "$lights_ping$listening_look"'
+const calls = []; let done;
+const hook = globalThis.EXEC_HOOK;
+globalThis.EXEC_HOOK = (c, a, o) => { if (a[0] !== "wake-word") return hook(c, a, o); calls.push(a.join(" ") + "@" + o.cwd + " " + o.timeout); return new Promise((r) => { done = r; }); };
+await ping();
+await click(); console.log(look());
+done({ code: 0, stdout: "", stderr: "" }); await settle(); console.log(look());
+await click(); done({ code: 0, stdout: "", stderr: "" }); await settle(); console.log(look());
+console.log(calls.join("|"));'
+  [ "$status" -eq 0 ]
+  [ "${lines[0]}" = "👂 Listening off | ○ Starting to listen… | -" ]
+  [ "${lines[1]}" = "👂 Listening off | ● Listening | -" ]
+  [ "${lines[2]}" = "👂 Listening on | - | -" ]
+  [ "${lines[3]}" = "wake-word on@/ws/scofield 60000|wake-word off@/ws/scofield 10000" ]
+}
+
+@test "Listening that cannot start says why and stays off, until the next click" {
+  run office_js "$lights_ping$listening_look"'
+const hook = globalThis.EXEC_HOOK;
+let why = "no-mic\n";
+globalThis.EXEC_HOOK = (c, a, o) => a[0] === "wake-word" ? Promise.resolve({ code: 1, stdout: "", stderr: why }) : hook(c, a, o);
+await ping(); await click(); console.log(look());
+answer.out = "chime on\nvoice off\n"; await ping(); console.log(look());
+why = "no-engine\n"; await click(); console.log(look());
+why = "loh: the listener did not start\n"; await click(); console.log(look());'
+  [ "$status" -eq 0 ]
+  [ "${lines[0]}" = "👂 Listening on | - | Listening didn't start: no microphone found." ]
+  [ "${lines[1]}" = "👂 Listening on | - | Listening didn't start: no microphone found." ]
+  [ "${lines[2]}" = "👂 Listening on | - | Listening didn't start: speech-to-text isn't set up." ]
+  [ "${lines[3]}" = "👂 Listening on | - | Listening didn't start: the listener did not start" ]
+}
+
+@test "a ping from before a click on Listening does not undo it, and an on that returns late does not undo an off" {
+  run office_js "$lights_ping$listening_look"'
+const waiting = [];
+const hook = globalThis.EXEC_HOOK;
+globalThis.EXEC_HOOK = (c, a, o) => a[0] === "wake-word" || a[0] === "office-ping" ? new Promise((r) => waiting.push({ a, r })) : hook(c, a, o);
+const answerTo = async (verb, stdout) => { const w = waiting.splice(waiting.findIndex((x) => x.a.includes(verb)), 1)[0]; w.r({ code: 0, stdout, stderr: "" }); await settle(); };
+office.pingAt = 0; render(); await click(); await answerTo("office-ping", "chime on\n"); console.log(look());
+await click(); await answerTo("on", ""); console.log(look());
+await answerTo("off", ""); console.log(look());'
+  [ "$status" -eq 0 ]
+  [ "${lines[0]}" = "👂 Listening off | ○ Starting to listen… | -" ]
+  [ "${lines[1]}" = "👂 Listening on | - | -" ]
+  [ "${lines[2]}" = "👂 Listening on | - | -" ]
+}
+
+# Which of the three marks stand over anyone.
+voice_marks='
+const marked = () => all(render().node).map(id).filter((i) => /^(listen|think|speak)-[a-z]+$/.test(i || "")).sort().join(",") || "none";
+for (let i = 0; i < 30; i++) render();'
+
+@test "one spoken message: the listening mark, then thinking, then speaking, one at a time, and none after" {
+  run office_js "$lights_ping$voice_marks"'
+const seen = [];
+const step = async (out) => { answer.out = "chime on\nvoice on\nwake-word on\n" + out; await ping(); seen.push(marked()); };
+await step("");
+await step("listening Sheba\n");
+await step("listening sheba\nthinking sheba\n");       // being sent: listening still wins
+await step("thinking sheba\n");
+await step("speaking sheba\nthinking sheba\n");         // the reply starts: speaking wins
+await step("speaking sheba\n");
+await step("");
+console.log(seen.join(" "));'
+  [ "$status" -eq 0 ]
+  [ "$output" = "none listen-sheba listen-sheba think-sheba speak-sheba speak-sheba none" ]
+}
+
+@test "two agents can each have a mark, and a ping that fails takes them all down" {
+  run office_js "$lights_ping$voice_marks"'
+answer.out = "chime on\nwake-word on\nlistening sucre\nthinking sheba\nthinking sucre\n"; await ping();
+console.log(marked());
+globalThis.EXEC_HOOK = () => Promise.resolve({ code: 1, stdout: "", stderr: "" }); await ping();
+console.log(marked());'
+  [ "$status" -eq 0 ]
+  [ "${lines[0]}" = "listen-sucre,think-sheba" ]
+  [ "${lines[1]}" = "none" ]
+}
+
+@test "the listening and thinking marks stand above the night layers, and a question bubble wins over them" {
+  run office_js "$lights_ping$voice_marks"'
+answer.out = "chime on\nlistening sheba\nthinking sucre\n"; await ping();
+office.lights = false;
+for (let i = 0; i < 30; i++) render();
+const floor = find(render(), "floor").kids.map((k) => k && k.node).filter(Boolean);
+const at = (name) => floor.findIndex((n) => all(n).some((x) => id(x) === name));
+const lastFigure = floor.map((n) => /^m-/.test(id(n) || "")).lastIndexOf(true);
+const night = floor.findIndex((n, i) => i > lastFigure && !id(n));
+console.log([at("listen-sheba"), at("think-sucre")].every((i) => i > night && night > lastFigure));
+const t = terms().find((x) => x.name === "sheba"); t.status = { ...t.status, state: "blocked", kind: "question" };
+for (let i = 0; i < 30; i++) render();
+console.log(marked());'
+  [ "$status" -eq 0 ]
+  [ "${lines[0]}" = "true" ]
+  [ "${lines[1]}" = "think-sucre" ]
+}
+
+@test "while Listening is on the office pings every 2 s, so the speaking mark keeps up" {
+  run office_js "$lights_ping"'
+let pings = 0;
+const hook = globalThis.EXEC_HOOK;
+globalThis.EXEC_HOOK = (c, a, o) => { if (a[0] === "office-ping") pings++; return hook(c, a, o); };
+answer.out = "chime on\nwake-word on\n"; await ping();
+const before = pings; later(2000); render(); for (let i = 0; i < 4; i++) await Promise.resolve();
+console.log(pings - before);'
+  [ "$status" -eq 0 ]
+  [ "${lines[0]}" = "1" ]
 }
 
 @test "a click on Read aloud runs loh voice on|off, a terminal change shows within one ping, and an older ping does not undo a click" {

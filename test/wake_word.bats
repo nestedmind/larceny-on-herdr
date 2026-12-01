@@ -1,0 +1,540 @@
+#!/usr/bin/env bats
+# `loh wake-word`: say an agent's name, then the message. The microphone, the
+# voice detector and the transcriber are fakes (wake_word_helper.bash), and so
+# are hc, `loh say`, `loh speak` and `loh chime`.
+
+bats_require_minimum_version 1.5.0
+load test_helper
+load voice_helper
+load wake_word_helper
+
+setup() { wake_setup; }
+teardown() { wake_teardown; }
+
+# ---- routing ----
+
+@test "a name and a message are sent to that agent, marked as spoken, after a chime" {
+  utterance "Scofield, is #200 approved?"
+  # Confirmations are loh's own, not the agent's: no speaking mark over him.
+  diff <(calls) <(printf '%s\n' 'chime|play' 'say|--queue|scofield|🎙 Is #200 approved?|from=' 'speak|loh|sent to Scofield')
+}
+
+@test "the message is never tagged as coming from the terminal that started the listener" {
+  export HC_TERMINAL_ID=t9
+  utterance "Amy, hello there."
+  [ "$(sent)" = 'say|--queue|amy|🎙 Hello there.|from=' ]
+}
+
+@test "through the real loh say, the message is typed into the agent's terminal, also while it works" {
+  cp "$REPO_ROOT/lib/loh/say.sh" "$PLUGIN_TREE/lib/loh/say.sh"
+  ln -sf "$(type -P nohup)" "$BIN/nohup"
+  fake hc <<'SH'
+case "$1" in
+  ls) cat "$D/ls.json" ;;
+  get) cat "$D/get-$2.json" ;;
+  send) printf '%s|from=%s\n' "$*" "${HC_TERMINAL_ID:-}" >>"$D/send.log" ;;
+esac
+SH
+  jq -c '.status = {app:"claude-code", state:"working"}' "$D/get-scofield.json" >"$D/x" && mv "$D/x" "$D/get-scofield.json"
+  export HC_TERMINAL_ID=t9
+  utterance "Scofield, is #200 approved?"
+  wait_for 10 test -s "$D/send.log"
+  [ "$(cat "$D/send.log")" = 'send --if working -- scofield 🎙 Is #200 approved?|from=' ]
+}
+
+@test "a sentence with no leading crew name sends nothing, makes no sound and leaves nothing on disk" {
+  utterance "I asked Scofield about the zebra yesterday."
+  [ -z "$(calls)" ]
+  [ -z "$(find "$WS" -name '*.wav' -o -name '*.pcm' -o -name '*.raw')" ]
+  ! grep -rq zebra "$WS"
+}
+
+@test "only the start of a long sentence with no name is ever transcribed" {
+  heard "So the thing about lunch is"
+  plan "say 1 12" "quiet 2"
+  listen_through
+  [ -z "$(calls)" ]
+  [ "$(wc -l <"$D/transcribe.log")" -eq 1 ]
+  awk -F'|' '$1 > 2.7 { exit 1 }' "$D/transcribe.log"
+}
+
+@test "the chime comes while a long message is still being spoken, and the whole message is sent" {
+  heard "Scofield, please look at" "the failing test, and then" "tell me what you found."
+  plan "say 1 3" ran "say 2 3" "say 3 3" "quiet 2"
+  listen_through
+  [ "$(cat "$D/ran")" = 'chime|play' ]
+  [ "$(sent)" = 'say|--queue|scofield|🎙 Please look at the failing test, and then tell me what you found.|from=' ]
+}
+
+@test "a short pause inside a message does not cut it" {
+  heard "Amy, first this" "and then that."
+  plan "say 1 2.5" "quiet 0.8" "say 2 1" "quiet 2"
+  listen_through
+  [ "$(sent)" = 'say|--queue|amy|🎙 First this and then that.|from=' ]
+}
+
+@test "the name alone waits for the message that follows the chime" {
+  heard "Scofield." "Is the build green?"
+  plan "say 1 1" "quiet 2.5" "say 2 1.5" "quiet 2"
+  listen_through
+  diff <(calls) <(printf '%s\n' 'chime|play' 'say|--queue|scofield|🎙 Is the build green?|from=' 'speak|loh|sent to Scofield')
+}
+
+@test "the name alone and then nothing says didn't catch that" {
+  heard "Scofield." "Is the build green?"
+  plan "say 1 1" "quiet 9" "say 2 1.5" "quiet 2"
+  listen_through
+  diff <(calls) <(printf '%s\n' 'chime|play' "speak|loh|didn't catch that")
+}
+
+@test "a noise with no words after the name does not use up the wait for the message" {
+  heard "Scofield." "" "Is the build green?"
+  plan "say 1 1" "quiet 2.5" "say 2 0.3" "quiet 2" "say 3 1.5" "quiet 2"
+  listen_through
+  [ "$(sent)" = 'say|--queue|scofield|🎙 Is the build green?|from=' ]
+  ! calls | grep -q "didn't catch"
+}
+
+@test "when the whole message no longer starts with the name, nothing is sent: didn't catch that" {
+  # The start is heard as a name; the whole is not.
+  cat >>"$D/engine.py" <<'PY'
+
+
+class Engine(Engine):
+    def transcribe(self, pcm, hotwords="", final=False):
+        return "something else" if final else "Amy, please"
+PY
+  heard x
+  plan "say 1 5" "quiet 2"
+  listen_through
+  diff <(calls) <(printf '%s\n' 'chime|play' "speak|loh|didn't catch that")
+}
+
+@test "an agent in another window is not sent to, and Matt is told" {
+  jq -c '.labels.with_matt = "1"' "$D/get-amy.json" >"$D/x" && mv "$D/x" "$D/get-amy.json"
+  utterance "Amy, hello."
+  [ -z "$(sent)" ]
+  calls | grep -qx 'speak|loh|Amy is with you in another window'
+}
+
+@test "a crew member who is not running is not sent to, and Matt is told" {
+  utterance "Yoda, what do you think?"
+  [ -z "$(sent)" ]
+  calls | grep -qx "speak|loh|Yoda isn't running"
+}
+
+@test "a message loh cannot queue is reported aloud, not as sent" {
+  : >"$D/say-fails"
+  utterance "Amy, hello."
+  calls | grep -qx "speak|loh|Amy didn't get your message"
+  ! calls | grep -q 'sent to'
+}
+
+# ---- stop and cancel ----
+
+@test "name, stop: stops the voice and sends nothing" {
+  utterance "Scofield, stop."
+  [ -z "$(sent)" ]
+  calls | grep -qx 'speak|stop'
+}
+
+@test "a message that only begins with stop is sent" {
+  utterance "Scofield, stop the build and wait."
+  [ "$(sent)" = 'say|--queue|scofield|🎙 Stop the build and wait.|from=' ]
+  ! calls | grep -qx 'speak|stop'
+}
+
+@test "cancel right after the name drops the message" {
+  utterance "Scofield, cancel."
+  [ "$(calls)" = 'chime|play' ]
+}
+
+@test "cancel after the chime, in its own breath, drops the message" {
+  heard "Scofield." "Cancel."
+  plan "say 1 1" "quiet 2.5" "say 2 0.6" "quiet 9"
+  listen_through
+  [ "$(calls)" = 'chime|play' ]
+}
+
+@test "cancel as its own sentence at the end of the message drops it" {
+  utterance "Scofield, merge the pull request. Cancel."
+  [ -z "$(sent)" ]
+}
+
+@test "cancel as part of a request is sent" {
+  utterance "Scofield, if the run hangs, cancel."
+  [ "$(sent)" = 'say|--queue|scofield|🎙 If the run hangs, cancel.|from=' ]
+  : >"$D/calls.log"
+  utterance "Scofield, cancel the nightly run."
+  [ "$(sent)" = 'say|--queue|scofield|🎙 Cancel the nightly run.|from=' ]
+}
+
+# ---- name matching ----
+
+# matches <sentence> <agent>: the sentence goes to that agent.
+matches() {
+  : >"$D/calls.log"
+  utterance "$1"
+  [[ "$(sent)" == "say|--queue|$2|"* ]] || {
+    echo "'$1' did not go to $2: $(calls)" >&2
+    return 1
+  }
+}
+
+# ignored <sentence>: nothing happens at all.
+ignored() {
+  : >"$D/calls.log"
+  utterance "$1"
+  [ -z "$(calls)" ] || {
+    echo "'$1' was not ignored: $(calls)" >&2
+    return 1
+  }
+}
+
+@test "every roster and live name wakes, including one added later" {
+  live mahone sheba whip yoda sara maya opemipo
+  local n
+  for n in scofield amy sucre mahone sheba whip yoda sara maya opemipo; do
+    matches "${n^}, hello." "$n"
+  done
+  ignored "Linus, hello."
+  live linus
+  matches "Linus, hello." linus
+}
+
+@test "a custom roster's names wake before their agents run" {
+  mkdir -p "$WS/api/.larceny"
+  printf 'coders: Ada, Grace\nreviewer: Barbara\n' >"$WS/api/.larceny/config.md"
+  utterance "Barbara, hello."
+  calls | grep -qx "speak|loh|Barbara isn't running"
+}
+
+@test "the watch terminal is not a name" {
+  ignored "Loh-watch, hello."
+}
+
+@test "the crew's names are given to the transcriber as hints" {
+  utterance "Amy, hello."
+  grep -q 'Scofield' "$D/transcribe.log"
+  grep -q 'Amy' "$D/transcribe.log"
+}
+
+@test "names are matched the way the transcriber tends to spell them" {
+  live mahone sheba sara maya opemipo
+  matches "Schofield, hello." scofield
+  matches "Scofeld hello." scofield
+  matches "Sco field, hello." scofield
+  matches "SCOFIELD! hello." scofield
+  matches "Sukre, hello." sucre
+  matches "Ma Hone, hello." mahone
+  matches "Shiba, hello." sheba
+  matches "Meyer, hello." maya
+  matches "Myer, hello." maya
+  matches "Sofield, hello." scofield
+  matches "Sarah, hello." sara
+  matches "Aimee, hello." amy
+  matches "Opamipo, hello." opemipo
+}
+
+@test "words that only sound a little like a name send nothing" {
+  live mahone sheba sara maya opemipo
+  ignored "Sure, let's go to lunch."
+  ignored "May I have the salt?"
+  ignored "May a new person join?"
+  ignored "Many people said so."
+  ignored "Sorry, what was that?"
+  ignored "Money is tight."
+  ignored "Super, thanks."
+  ignored "Scaffold the project."
+  ignored "Scofield's plan was fine."
+  ignored "Okay, Amy, hello."
+}
+
+@test ".loh/wake-names adds the spellings of Matt's own voice" {
+  ignored "Sugar, hello."
+  printf '# how Matt sounds\nsucre sugar soo-kray\n' >"$WS/.loh/wake-names"
+  matches "Sugar, hello." sucre
+  matches "Soo Kray, hello." sucre
+}
+
+# ---- the echo guard ----
+
+@test "nothing said while an agent's voice plays is sent" {
+  heard "Amy, I have approved it."
+  plan "speaking scofield" "say 1 1.5" "quiet 2" "hush"
+  listen_through
+  [ -z "$(calls)" ]
+}
+
+@test "a sentence that runs into a voice is not sent" {
+  heard "Amy, I was saying" "this when the reply began."
+  plan "say 1 1" "speaking scofield" "say 2 1.5" "quiet 2" "hush"
+  listen_through
+  [ -z "$(sent)" ]
+}
+
+@test "a voice that starts after the chime drops the message, and Matt is told" {
+  heard "Amy, I was saying" "this when the reply began."
+  plan "say 1 3" "speaking scofield" "say 2 1.5" "quiet 2" "hush"
+  listen_through
+  diff <(calls) <(printf '%s\n' 'chime|play' "speak|loh|didn't catch that")
+}
+
+@test "the end of a voice is not heard as Matt either" {
+  heard "Amy, the last words."
+  plan "speaking scofield" "quiet 1" "hush" "say 1 1" "quiet 2"
+  listen_through
+  [ -z "$(calls)" ]
+}
+
+@test "Matt is heard again once the voice has ended" {
+  heard "Amy, hello."
+  plan "speaking scofield" "quiet 1" "hush" "quiet 2" "say 1 1.5" "quiet 2"
+  listen_through
+  [ "$(sent)" = 'say|--queue|amy|🎙 Hello.|from=' ]
+}
+
+@test "name, stop works while the voice plays, even in the middle of what is heard" {
+  heard "the tests all pass and" "Scofield, stop."
+  plan "speaking scofield" "say 1 2" "say 2 1" "quiet 2" "hush"
+  listen_through
+  [ "$(calls)" = 'speak|stop' ]
+}
+
+@test "name, stop is caught while a long voice is still playing" {
+  heard "blah blah" "Amy stop." "more blah"
+  plan "speaking scofield" "say 1 2" "say 2 1" "say 3 3" ran "quiet 2" "hush"
+  listen_through
+  grep -qx 'speak|stop' "$D/ran"
+}
+
+@test "a voice that says stop in a sentence does not stop itself" {
+  heard "Then Amy, stop the build, he said."
+  plan "speaking scofield" "say 1 2" "quiet 2" "hush"
+  listen_through
+  [ -z "$(calls)" ]
+}
+
+@test "a speaking file left by a player that died does not deafen the mic" {
+  heard "Amy, hello."
+  plan "stale-speaking scofield" "quiet 1" "say 1 1.5" "quiet 2"
+  listen_through
+  [ -n "$(sent)" ]
+}
+
+@test "what the office mic is recording is not sent a second time" {
+  heard "Amy, hello."
+  plan "office-mic" "say 1 1.5" "quiet 2"
+  listen_through
+  [ -z "$(calls)" ]
+}
+
+# ---- the office's marks: listening, then thinking ----
+
+# mark_log: the recorders note, at each call, who the listener says it is
+# listening for (L) and who is marked as thinking (T). `look` in a plan notes
+# the same while Matt speaks.
+mark_log() {
+  cat >"$D/marks.sh" <<'SH'
+l="" t=""
+[[ ! -f "$WS/.loh/listening" ]] || read -r l _ <"$WS/.loh/listening" || true
+for f in "$WS"/.loh/thinking/*; do [[ ! -f "$f" ]] || t="$t${f##*/}"; done
+printf '%s L=%s T=%s\n' "$1" "$l" "$t" >>"$D/marks.log"
+SH
+  local c
+  for c in say speak chime; do
+    printf 'bash "$D/marks.sh" %s\n' "$c" >>"$PLUGIN_TREE/lib/loh/$c.sh"
+  done
+}
+marks() { cat "$D/marks.log"; }
+no_marks() { [ ! -e "$WS/.loh/listening" ] && [ -z "$(ls "$WS/.loh/thinking" 2>/dev/null)" ]; }
+
+@test "listening is marked while Matt speaks, and gives way to thinking when the message is sent" {
+  mark_log
+  heard "Scofield, please look at" "the failing test."
+  plan "say 1 3" look "say 2 2" "quiet 2"
+  listen_through
+  diff <(marks) <(printf '%s\n' 'chime L=scofield T=' 'look L=scofield T=' 'say L=scofield T=scofield' 'speak L= T=scofield')
+  [[ "$(cat "$WS/.loh/thinking/scofield")" =~ ^[0-9]+$ ]]
+  [ ! -e "$WS/.loh/listening" ]
+}
+
+@test "the listening mark stays while the message after the name alone is awaited" {
+  mark_log
+  heard "Amy." "Hello."
+  plan "say 1 1" "quiet 2.5" look "say 2 1.5" "quiet 2"
+  listen_through
+  grep -qx 'look L=amy T=' "$D/marks.log"
+}
+
+@test "the listening mark clears on cancel, with no thinking" {
+  utterance "Amy, cancel."
+  no_marks
+}
+
+@test "the listening mark clears on stop" {
+  utterance "Amy, stop."
+  no_marks
+}
+
+@test "the listening mark clears when nothing is caught" {
+  heard "Amy."
+  plan "say 1 1" "quiet 9"
+  listen_through
+  no_marks
+}
+
+@test "the listening mark clears when a voice drops the message" {
+  heard "Amy, I was saying" "this when the reply began."
+  plan "say 1 3" "speaking scofield" "say 2 1.5" "quiet 2" "hush"
+  listen_through
+  no_marks
+}
+
+@test "a message that cannot be sent leaves no thinking mark" {
+  : >"$D/say-fails"
+  utterance "Amy, hello."
+  no_marks
+  rm "$D/say-fails"
+  utterance "Yoda, hello."
+  no_marks
+}
+
+@test "a listener that starts clears the listening mark a dead one left" {
+  echo "amy 1" >"$WS/.loh/listening"
+  plan "quiet 0.5"
+  listen_through
+  [ ! -e "$WS/.loh/listening" ]
+}
+
+@test "office-ping says who is listened to only while a listener lives, and not for ever" {
+  cp "$REPO_ROOT/lib/loh/office-ping.sh" "$PLUGIN_TREE/lib/loh/"
+  mkdir -p "$WS/.loh/wake"
+  echo on >"$WS/.loh/wake-word"
+  echo "amy $(date +%s)" >"$WS/.loh/listening"
+  run loh_v office-ping
+  [[ "$output" != *listening* ]]
+  exec 9>"$WS/.loh/wake/worker.lock"
+  flock 9
+  run loh_v office-ping
+  grep -qx 'listening amy' <<<"$output"
+  echo "amy $(($(date +%s) - 121))" >"$WS/.loh/listening"
+  run loh_v office-ping
+  [[ "$output" != *"listening amy"* ]]
+  exec 9>&-
+}
+
+@test "office-ping says who is thinking, each one, until the mark is too old" {
+  cp "$REPO_ROOT/lib/loh/office-ping.sh" "$PLUGIN_TREE/lib/loh/"
+  mkdir -p "$WS/.loh/thinking"
+  date +%s >"$WS/.loh/thinking/amy"
+  echo "$(date +%s) reading" >"$WS/.loh/thinking/scofield"
+  echo $(($(date +%s) - 901)) >"$WS/.loh/thinking/sucre"
+  run loh_v office-ping
+  [ "$(grep '^thinking' <<<"$output")" = $'thinking amy\nthinking scofield' ]
+}
+
+# ---- on, off and status ----
+
+listening() { [ -f "$WS/.loh/wake/worker.lock" ] && ! flock -n "$WS/.loh/wake/worker.lock" true; }
+not_listening() { ! listening; }
+setting() { loh_v wake-word status; }
+
+@test "the wake word is off until it is switched on" {
+  run --separate-stderr loh_v wake-word status
+  [ "$status" -eq 0 ]
+  [ "$output" = off ]
+  [ ! -e "$D/record.log" ]
+}
+
+@test "on starts one listener that outlives the command; off ends it and the microphone" {
+  plan hold
+  run --separate-stderr loh_v wake-word on
+  [ "$status" -eq 0 ]
+  [ -z "$output$stderr" ]
+  listening
+  [ "$(setting)" = on ]
+  grep -q -- '--rate 16000 --channels 1' "$D/record.log"
+  loh_v wake-word on
+  [ "$(wc -l <"$D/record.log")" -eq 1 ]
+  local group
+  group="$(cat "$WS/.loh/wake/worker.pid")"
+  run --separate-stderr loh_v wake-word off
+  [ "$status" -eq 0 ]
+  not_listening
+  [ "$(setting)" = off ]
+  wait_for 5 eval "! kill -0 -- -$group 2>/dev/null"
+}
+
+@test "the setting survives a restart: resume starts the listener again, only while on" {
+  plan hold
+  loh_v wake-word resume
+  not_listening
+  loh_v wake-word on
+  loh_v wake-word pause
+  not_listening
+  [ "$(setting)" = "on (not listening)" ]
+  loh_v wake-word resume
+  wait_for 5 listening
+  wait_for 5 test -e "$WS/.loh/wake/ready"
+  [ "$(setting)" = on ]
+}
+
+@test "on with no microphone says no-mic and stays off" {
+  drop_fake pw-record
+  run --separate-stderr loh_v wake-word on
+  [ "$status" -eq 1 ]
+  [ "$stderr" = no-mic ]
+  [ "$(setting)" = off ]
+}
+
+@test "on with no default audio source says no-mic" {
+  : >"$D/no-source"
+  run --separate-stderr loh_v wake-word on
+  [ "$stderr" = no-mic ]
+  [ ! -e "$D/record.log" ]
+}
+
+@test "on when pw-record ends at once says no-mic and stays off" {
+  : >"$D/record-fails"
+  run --separate-stderr loh_v wake-word on
+  [ "$status" -eq 1 ]
+  [ "$stderr" = no-mic ]
+  [ "$(setting)" = off ]
+  not_listening
+}
+
+@test "on when the speech engine does not load says no-engine and never opens the mic" {
+  : >"$D/engine-fails"
+  run --separate-stderr loh_v wake-word on
+  [ "$status" -eq 1 ]
+  [ "$stderr" = no-engine ]
+  [ "$(setting)" = off ]
+  [ ! -e "$D/record.log" ]
+}
+
+@test "on with no whisper-ctranslate2 says no-engine" {
+  unset LOH_WAKE_PYTHON
+  drop_fake whisper-ctranslate2
+  run --separate-stderr loh_v wake-word on
+  [ "$status" -eq 1 ]
+  [ "$stderr" = no-engine ]
+}
+
+@test "the listener runs on the Python that whisper-ctranslate2 is installed in" {
+  unset LOH_WAKE_PYTHON
+  printf '#!/bin/sh\necho "$0" >>"$D/python.log"\nexec python3 "$@"\n' >"$BIN/venv-python"
+  chmod +x "$BIN/venv-python"
+  fake whisper-ctranslate2 <<<'true'
+  sed -i "1s|.*|#!$BIN/venv-python|" "$BIN/whisper-ctranslate2"
+  plan hold
+  loh_v wake-word on
+  grep -q venv-python "$D/python.log"
+}
+
+@test "anything but on, off or status is a usage error" {
+  run loh_v wake-word
+  [ "$status" -eq 2 ]
+  run loh_v wake-word maybe
+  [ "$status" -eq 2 ]
+}

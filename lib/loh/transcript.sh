@@ -1,9 +1,12 @@
 # shellcheck shell=bash
 # loh transcript --turn <name>: the last turn's final message, for `loh watch` to
 # read aloud (see "The last turn" below). One JSON object:
-#   {"id":..,"ts":..,"age":<seconds>,"text":..,"matt":bool,"open":bool}
+#   {"id":..,"ts":..,"age":<seconds>,"text":..,"matt":bool,"mic":bool,"open":bool}
 # with only "open" while no turn has a final message. "matt" says the turn took a
-# message from Matt; "open" says the session goes on past that message.
+# message from Matt, "mic" that one of them was said by wake word (it starts with
+# a studio microphone, see `loh wake-word`); "open" says the session goes on past
+# that message. "spoken" is when the session last took a message said by wake
+# word, in seconds, or 0: it comes with "open" alone too.
 #
 # loh transcript [--archived] <name> [--last N]: the chat of an agent, from its Claude Code
 # session file, as one JSON array on stdout:
@@ -163,9 +166,12 @@ if [[ -n "$turn" ]]; then
     def clean: gsub("(?s)<system-reminder>.*?</system-reminder>"; "") | gsub("^\\s+|\\s+$"; "");
     # A reply keeps the indent of its first line: it may be code, which `loh speak` skips.
     def reply: gsub("(?s)<system-reminder>.*?</system-reminder>"; "") | sub("^(\\s*\\n)+"; "") | sub("\\s+$"; "");
-    def new_turn: .matt = false | .over = false | .answered = false;
+    def new_turn: .matt = false | .mic = false | .over = false | .answered = false;
+    def epoch: (sub("\\.[0-9]+Z$"; "Z") | fromdateiso8601)? // 0;
+    # Said by wake word: loh starts such a message with a studio microphone.
+    def spoken: sub("^<pasted_content id=\"[^\"]*\">\\s*"; "") | startswith("🎙");
     reduce (inputs | fromjson? | select(type == "object" and (.isSidechain | not))) as $l
-      ({matt: false, over: false, answered: false, seen: $cut, ans: null, open: false};
+      ({matt: false, mic: false, spoken: 0, over: false, answered: false, seen: $cut, ans: null, open: false};
        if $l.type == "system" and $l.subtype == "turn_duration" then .over = true
        elif $l.type == "user" or ($l.type == "attachment" and $l.attachment.type == "queued_command") then
          (if $l.type == "attachment" then $l.attachment.prompt else $l.message.content end) as $c
@@ -183,11 +189,13 @@ if [[ -n "$turn" ]]; then
                  ($t | test("^<channel source=\"(plugin:discord:)?discord\"[^>]*>")) as $discord
                  | ($t | test("^<pasted_content id=\"[^\"]*\">")) as $pasted
                  | (($t | agent_message) != null) as $agent
-                 | .matt = (.matt or
-                     (if $discord then true
-                      elif ($k == null or $k == "human") and ($l.isMeta | not)
-                      then ($agent or ($pasted and (.seen | not))) | not
-                      else false end))
+                 | (if $discord then true
+                    elif ($k == null or $k == "human") and ($l.isMeta | not)
+                    then ($agent or ($pasted and (.seen | not))) | not
+                    else false end) as $his
+                 | .matt = (.matt or $his)
+                 | .mic = (.mic or ($his and ($t | spoken)))
+                 | if $his and ($t | spoken) then .spoken = (($l.timestamp // "") | epoch) else . end
                  | .seen = true
                end
            end
@@ -198,14 +206,14 @@ if [[ -n "$turn" ]]; then
          | if (($m.stop_reason // "") | IN("end_turn", "stop_sequence", "max_tokens"))
               and ($l.isApiErrorMessage | not) and $t != "" then
              (if .answered and .ans.mid == $m.id then .ans.text += "\n" + $t
-              else .ans = {id: ($l.uuid // ""), mid: $m.id, ts: ($l.timestamp // ""), text: $t, matt: .matt} end)
+              else .ans = {id: ($l.uuid // ""), mid: $m.id, ts: ($l.timestamp // ""), text: $t, matt: .matt, mic: .mic} end)
              | .answered = true | .open = false
            elif ($m.content | type) == "array" and any($m.content[]; .type == "tool_use") then .open = true
            else . end
        else . end)
     | (if .ans == null then {} else
-         (.ans | del(.mid)) + {age: (now - ((.ans.ts | sub("\\.[0-9]+Z$"; "Z") | fromdateiso8601)? // 0) | floor)}
-       end) + {open: .open}'
+         (.ans | del(.mid)) + {age: (now - (.ans.ts | epoch) | floor)}
+       end) + {open: .open, spoken: .spoken}'
   exit 0
 fi
 

@@ -58,6 +58,24 @@ LIVE='{"state":"live","status":{"state":"idle"},"labels":{"crew":"demo"}}'
   ! grep -q $'^send\t' "$FAKE_HC_LOG"
 }
 
+@test "up asks the wake word to start again, which it does only while on" {
+  echo 'printf "%s\n" "$*" >>"$LOH_WORKSPACE/wake.log"' >"$TREE/lib/loh/wake-word.sh"
+  hc_reply get.scofield "$LIVE"
+  hc_reply get.amy "$LIVE"
+  run "$LOH" up
+  [ "$status" -eq 0 ]
+  [ "$(cat "$WS/wake.log")" = resume ]
+}
+
+@test "up goes on when the wake word cannot start" {
+  echo 'echo no-mic >&2; exit 1' >"$TREE/lib/loh/wake-word.sh"
+  hc_reply get.scofield "$LIVE"
+  hc_reply get.amy "$LIVE"
+  run --separate-stderr "$LOH" up
+  [ "$status" -eq 0 ]
+  [[ "$stderr" == *"wake word"* ]]
+}
+
 @test "up leaves a live loh-watch alone" {
   : >"$TREE/lib/loh/watch.sh"
   hc_reply get.scofield "$LIVE"

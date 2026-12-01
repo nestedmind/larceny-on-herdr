@@ -10,9 +10,12 @@ import { View, div, image } from "gpui-kit";
 import { v_flex, h_flex, h_resizable, resizable_panel } from "gpui-base";
 import { terminals, panes, run, exec, appHome, notify, props, theme, settings, layout, shared, setShared, openOverlay, closeOverlay, focused, window as appWindow } from "herdr";
 import { OFFICE_PING_MS, confettiPieces, pingCall, newToasts, toastStep, toastDismiss, toastPhase, TOAST_SLIDE_MS, seededRand, rallyOf, standLook, MATT_SEAT_HOLD, mattSeatedAt, restAt, screensSeen, snapStay, LIGHTS_KEY, LIGHTS_SEEN_KEY, lightsFrom, lightsSignal, lightsValue, chimeSignal, chimeCall, chimePlayCall, cheerDone, PAD, TYPING_HOLD, aspectOf, doArgs, findNode as findNodeById, entryFor, floorKey, focusArrived, idleMinutesOf, mattTypingAt, newMemory, pickIdleMs, recoveryFor, chatGone, clampPanelW, crewOf, fullTerminalOverlay, termId, modNameOf, modScanCall, resolveModName, holdersAcquire, holdersRelease, panelWidthKey, PANEL_MIN, serialQueue, settingsCall, termHeld, fitScale, fullscreenPlan, restoreSteps, stageBg, layoutCrew, legsOf, prsCall, PRS_EVERY_MS, REPOS_EVERY_MS, lockCall, nextGoal, officePane, pathTo, pickWorkspace, posAt, repoNames, reposCall, crewCall, namesOf, reactDirCall, reactDirOf, stackTags, stageSize, startCall, startPlan, unlockCall, walkChain, WALK_SPEED, workspaceDir, mattOutOf, backCall, hiddenAt, mattOutStep } from "./crew.js";
-import { speakingSignal, stopSpeakingCall, listenCall, VOICE_PING_MS, voiceCall, voiceSignal } from "./voice.js";
+import { speakingSignal, stopSpeakingCall, listenCall, VOICE_PING_MS, voiceCall, voiceSignal, listeningSignal, listeningCall, listeningMark, listeningError, wakeMarks, markOf } from "./voice.js";
+
+// What draws each voice mark (voice.js markOf).
+const MARK_ELS = { listening: listeningEl, thinking: thinkingEl, speaking: speakingEl };
 import { VoicesPopover } from "./voicespop.js";
-import { BLOCKED, PAL, SLOTS, ball, confettiEls, dogEls, figureBox, floorLayer, floorSvg, floorSvgName, glow, hitBox, labels, laptopEl, mover, nightLayers, personEls, placeLaptops, roomNameBox, speakingEl, wallScreen, Layer } from "./draw.js";
+import { BLOCKED, PAL, SLOTS, ball, confettiEls, dogEls, figureBox, floorLayer, floorSvg, floorSvgName, glow, hitBox, labels, laptopEl, mover, nightLayers, personEls, placeLaptops, roomNameBox, speakingEl, listeningEl, thinkingEl, wallScreen, Layer } from "./draw.js";
 import { imagePath } from "./photos.js";
 import * as fs from "fs/promises";
 import { Panel } from "./panel.js";
@@ -212,6 +215,14 @@ export default class CrewOffice extends View {
     this.voice = false;
     this.voiceSeq = 0;
     this.voiceWrites = 0; // `loh voice` calls not back yet: a ping started now may read what they are about to change
+    // The wake word is kept by loh too (`loh wake-word`): "off", "on", "down" (on, no listener) or, after a click,
+    // "starting". listeningFail says why the last click did not work.
+    this.listening = "off";
+    this.listeningSeq = 0;
+    this.listeningWrites = 0;
+    this.listeningClick = 0;
+    this.listeningFail = "";
+    this.marks = wakeMarks(""); // who a spoken message is being heard for, and who is thinking about one
     this.speaking = "";
     this.speakSeq = 0;
     this.speakWrites = 0; // the same for `loh speak stop`
@@ -756,7 +767,7 @@ export default class CrewOffice extends View {
   // Tell loh an office is open, now and every OFFICE_PING_MS (a render is asked for then, as for the repo list): while it
   // hears, `loh watch` sends no desktop notice, because the toast says it. It runs in an agent's folder, which is how loh finds the workspace.
   pingLoh(crew, now, cx) {
-    const every = this.voice || this.speaking ? VOICE_PING_MS : OFFICE_PING_MS;
+    const every = this.voice || this.speaking || this.listening !== "off" || this.marks.thinking.length ? VOICE_PING_MS : OFFICE_PING_MS;
     if (this.pingAt && now - this.pingAt < every) { this.wakeIn(this.pingAt + every - now); return; }
     const dir = this.workspaceDir(crew);
     // With no folder to find the workspace from there is nothing to run in; the next render for any reason looks again.
@@ -765,6 +776,7 @@ export default class CrewOffice extends View {
     this.chimeDir = dir;
     const seq = this.chimeSeq, voiceSeq = this.voiceSeq, speakSeq = this.speakSeq;
     const voiceSettled = !this.voiceWrites, speakSettled = !this.speakWrites;
+    const listeningSeq = this.listeningSeq, listeningSettled = !this.listeningWrites;
     this.wakeIn(every);
     // The ping says what the office shows, and its answer carries the choice of `loh office lights on|off`; one not seen
     // yet is applied as the button would. The continuation runs in cx.spawn with its own cx: the render's is dead by then.
@@ -774,9 +786,17 @@ export default class CrewOffice extends View {
       try { r = await exec(c.cmd, c.args, c.options); } catch (_) { /* loh is missing: the desktop notices stay on */ }
       const voice = r && r.code === 0 ? voiceSignal(r.stdout) : null;
       if (voice !== null && voice !== this.voice && voiceSettled && voiceSeq === this.voiceSeq) { this.voice = voice; cx.notify(); }
+      const listening = r && r.code === 0 ? listeningSignal(r.stdout) : null;
+      if (listening !== null && listening !== this.listening && listeningSettled && listeningSeq === this.listeningSeq) {
+        this.listening = listening;
+        if (listening !== "off") this.listeningFail = "";
+        cx.notify();
+      }
       // A ping that fails says nothing of a voice, so the mark does not stay up on its word.
       const speaking = r && r.code === 0 ? speakingSignal(r.stdout) : "";
       if (speaking !== this.speaking && speakSettled && speakSeq === this.speakSeq) { this.speaking = speaking; cx.notify(); }
+      const marks = wakeMarks(r && r.code === 0 ? r.stdout : "");
+      if (JSON.stringify(marks) !== JSON.stringify(this.marks)) { this.marks = marks; cx.notify(); }
       const chime = r && r.code === 0 ? chimeSignal(r.stdout) : null;
       if (chime !== null && chime !== this.chime && seq === this.chimeSeq) { this.chime = chime; cx.notify(); }
       const sig = r && r.code === 0 ? lightsSignal(r.stdout, this.lightsSeen) : null;
@@ -956,6 +976,12 @@ export default class CrewOffice extends View {
       .child(button("read-aloud", this.voice ? "🔇 Read aloud off" : "🔊 Read aloud on", (_e, cx) => this.setVoice(!this.voice, cx)))
       // Voices sits beside the switch it belongs to, on or off: a sample plays either way.
       .child(button("voices", "Voices", (_e, cx) => this.voices.toggle(cx)))
+      // The wake word's switch, and, while it is on, a mark that says whether the mic is being listened to.
+      .child(button("listening", this.listening === "off" ? "👂 Listening on" : "👂 Listening off", (_e, cx) => this.setListening(this.listening === "off", cx)))
+      .when(!!listeningMark(this.listening), (el) => el.child(h_flex().id("listening-mark").px(8).h(19).items_center().rounded_full()
+        .bg(this.listening === "on" ? t.blocked : t.unknown)
+        .child(div().text_size(11).font_semibold().text_color(t.background).child(listeningMark(this.listening)))))
+      .when(!!this.listeningFail, (el) => el.child(div().id("listening-error").text_size(11).text_color(t.blocked).child(this.listeningFail)))
       .child(button("fullscreen", this.fs ? "Exit full screen (Esc)" : "Full screen", (_e, cx) => (this.fs ? this.leaveFullscreen(cx) : this.enterFullscreen(view, cx))))
       .when(!!this.chat && !view.zoomed, (el) => el.child(button("close-chat", "Close chat", (_e, cx) => this.closeChat(cx))));
   }
@@ -991,6 +1017,33 @@ export default class CrewOffice extends View {
     // Once loh has it, pings already out are older than it too.
     this.runQuiet(voiceCall(this.voice, { cwd: this.chimeDir }, (props() || {}).loh), () => { this.voiceWrites--; this.voiceSeq++; });
     if (cx) cx.notify();
+  }
+
+  // The Listening button: run `loh wake-word on|off`. On is only shown as listening once loh says so; a failure is
+  // written beside the switch. Only the last click's answer counts.
+  setListening(on, cx) {
+    this.listening = on ? "starting" : "off";
+    this.listeningFail = "";
+    this.listeningSeq++;
+    this.listeningWrites++;
+    const click = ++this.listeningClick;
+    const c = listeningCall(on, { cwd: this.chimeDir }, (props() || {}).loh);
+    cx.spawn(async (cx) => {
+      let r = null;
+      try { r = await exec(c.cmd, c.args, c.options); } catch (e) { r = { code: -1, stderr: String((e && e.message) || e) }; }
+      this.listeningWrites--;
+      this.listeningSeq++; // pings already out are older than this
+      if (click !== this.listeningClick) return;
+      if (r && r.code === 0) this.listening = on ? "on" : "off";
+      else {
+        // The next ping shows what loh holds.
+        this.listening = "off";
+        this.listeningFail = listeningError(on, r);
+        this.pingAt = 0;
+      }
+      cx.notify();
+    });
+    cx.notify();
   }
 
   // Stop on the Speaking line: `loh speak stop`. The mark goes at once.
@@ -1234,13 +1287,12 @@ export default class CrewOffice extends View {
       return mover("hm-" + p.id, m.from, m.chain, k, m.walking, hitBox(p.id, k, (_e, c) => this.pick(p, c)));
     });
 
-    // The speaking mark has movers of its own, one for everyone with a session whether or not they speak, so a mark that
-    // appears mid-walk is already where the figure is.
-    const heard = this.speaking.toLowerCase();
+    // The voice marks (listening, thinking or speaking, one at a time) have movers of their own, one for everyone with a
+    // session whether or not they have a mark, so a mark that appears mid-walk is already where the figure is.
     const speakMarks = L.people.filter((p) => !!p.agent).map((p) => {
       const m = mo.get(p.id);
-      const on = !!heard && String(p.agent.rawName || p.agent.name).toLowerCase() === heard;
-      return mover("sm-" + p.id, m.from, m.chain, k, m.walking, (on && speakingEl(p, k, L)) || div());
+      const draw = MARK_ELS[markOf(p.agent.rawName || p.agent.name, this.marks, this.speaking)];
+      return mover("sm-" + p.id, m.from, m.chain, k, m.walking, (draw && draw(p, k, L)) || div());
     });
 
     // Name tags. Someone at rest has a tag where it clears the others (stacked, and kept on the floor);

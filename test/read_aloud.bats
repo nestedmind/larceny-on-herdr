@@ -557,6 +557,160 @@ snapshot_event() { jq -nc '{terminals:[{address:"t11",name:"amy"}]}' >"$D/events
   [ -z "$(spoken)" ]
 }
 
+# ---- messages Matt said by wake word (#201) ----
+
+MIC='🎙'
+
+# turn_info: what `loh transcript --turn amy` says.
+turn_info() { env PATH="$BIN" "$LOH" transcript --turn amy | jq -c '{matt, mic}'; }
+
+@test "a spoken message counts as Matt's, and is known as spoken" {
+  typed "$MIC Is the build green?"
+  reply "Yes."
+  [ "$(turn_info)" = '{"matt":true,"mic":true}' ]
+}
+
+@test "a long spoken message, sent while the agent was working, is Matt's too" {
+  from_agent "work"
+  tool_call
+  queued human "<pasted_content id=\"p1\">
+$MIC And when it is done, tell me what changed.
+</pasted_content id=\"p1\">"
+  reply "I will."
+  [ "$(turn_info)" = '{"matt":true,"mic":true}' ]
+}
+
+@test "typed and agent messages are not spoken ones, even when they quote the mark" {
+  typed "what does the $MIC mean?"
+  reply "It marks a spoken message."
+  [ "$(turn_info)" = '{"matt":true,"mic":false}' ]
+  from_agent "$MIC heard"
+  reply "ok"
+  [ "$(turn_info)" = '{"matt":false,"mic":false}' ]
+}
+
+@test "the chat shows a spoken message as Matt's turn, with its mark" {
+  typed "$MIC Is the build green?"
+  [ "$(env PATH="$BIN" "$LOH" transcript amy | jq -r '.[-1] | .role + "|" + .text')" = "user|$MIC Is the build green?" ]
+}
+
+@test "Read aloud's switch holds for spoken messages too: off, nothing is read" {
+  echo off >"$WS/.loh/voice"
+  echo on >"$WS/.loh/wake-word"
+  typed "$MIC Is the build green?"
+  reply "Yes."
+  turn_over
+  [ -z "$(spoken)" ]
+}
+
+# ---- the thinking mark of a spoken message ----
+
+# thinking [<seconds ago>]: the mark `loh wake-word` puts up as it sends.
+thinking() {
+  mkdir -p "$WS/.loh/thinking"
+  echo $(($(date +%s) - ${1:-1})) >"$WS/.loh/thinking/amy"
+}
+mark() { cat "$WS/.loh/thinking/amy" 2>/dev/null || echo gone; }
+
+@test "a reply that is queued to be read keeps the thinking mark, for the player to take down" {
+  thinking
+  typed "$MIC Is the build green?"
+  reply "Yes."
+  turn_end
+  turn_over
+  [ "$(spoken)" = "amy|Yes." ]
+  [[ "$(mark)" =~ ^[0-9]+\ reading$ ]]
+}
+
+@test "the second turn-end signal of one reply leaves the mark the player has" {
+  thinking
+  typed "$MIC Is the build green?"
+  reply "Yes."
+  turn_end
+  step_events "reading the prompt" idle
+  status_events working done
+  watch_once
+  [ "$(spoken)" = "amy|Yes." ]
+  [[ "$(mark)" == *reading ]]
+}
+
+@test "with Read aloud off the thinking mark goes when the turn ends" {
+  echo off >"$WS/.loh/voice"
+  thinking
+  typed "$MIC Is the build green?"
+  reply "Yes."
+  turn_end
+  turn_over
+  [ "$(mark)" = gone ]
+}
+
+@test "a turn that ends with nothing to read takes the thinking mark down" {
+  typed "earlier"
+  reply "Earlier."
+  turn_end
+  watch_once
+  status_events working done
+  watch_once
+  thinking
+  typed "$MIC Do it."
+  tool_call
+  line '{type:"user",message:{role:"user",content:[{type:"text",text:"[Request interrupted by user]"}]}}'
+  : >"$D/events.jsonl"
+  turn_over
+  [ "$(mark)" = gone ]
+}
+
+@test "the end of a turn that never took the spoken message leaves the mark: the message is still queued" {
+  TS="$(date -u -d '1 minute ago' +%Y-%m-%dT%H:%M:%S.000Z)" typed "$MIC An older question."
+  TS="$(date -u -d '1 minute ago' +%Y-%m-%dT%H:%M:%S.000Z)" reply "Older answer."
+  turn_end
+  thinking
+  from_agent "status?"
+  reply "Fine."
+  turn_end
+  turn_over
+  [[ "$(mark)" =~ ^[0-9]+$ ]]
+}
+
+@test "a turn still going leaves the thinking mark" {
+  thinking
+  typed "$MIC Do it."
+  tool_call
+  agent_is working
+  LOH_TURN_TRIES=2 turn_over
+  [[ "$(mark)" =~ ^[0-9]+$ ]]
+}
+
+@test "the agent's terminal ending takes the thinking mark down" {
+  local how
+  for how in finished removed; do
+    thinking
+    jq -nc '{terminals:[{address:"t11",name:"amy"}]}' >"$D/events.jsonl"
+    jq -nc --arg t "$how" '{jsonrpc:"2.0",method:"event",params:{type:$t,terminal:"t11"}}' >>"$D/events.jsonl"
+    watch_once
+    [ "$(mark)" = gone ]
+  done
+}
+
+@test "a loh speak that fails takes the thinking mark down" {
+  echo 'exit 1' >"$PLUGIN_TREE/lib/loh/speak.sh"
+  thinking
+  typed "$MIC Is it?"
+  reply "Yes."
+  turn_end
+  turn_over
+  [ "$(mark)" = gone ]
+}
+
+@test "watch starts the wake word's listener again when it is on, and only then" {
+  echo 'printf "%s\n" "$*" >>"$D/wake.log"' >"$PLUGIN_TREE/lib/loh/wake-word.sh"
+  watch_once
+  [ ! -e "$D/wake.log" ]
+  echo on >"$WS/.loh/wake-word"
+  watch_once
+  [ "$(cat "$D/wake.log")" = resume ]
+}
+
 @test "a loh speak that fails does not end the watch" {
   echo 'exit 1' >"$PLUGIN_TREE/lib/loh/speak.sh"
   typed "hello"

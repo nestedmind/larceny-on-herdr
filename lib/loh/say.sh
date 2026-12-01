@@ -63,8 +63,22 @@ if [[ -n "$queue" ]]; then
   exit 0
 fi
 
+# speak_failure <why>: a message Matt said by wake word has no sender's card, so
+# its queued worker says aloud that it did not arrive.
+speak_failure() {
+  [[ -n "${LOH_SAY_WORKER:-}" && -n "${LOH_SAY_SPEAK_FAILURE:-}" ]] || return 0
+  local who="${to^}" what="didn't get your message"
+  [[ "$1" != "with Matt" ]] || what="is with you in another window"
+  # The agent will not answer, so it is not thinking about it.
+  local root
+  if root="$(workspace_root 2>/dev/null)"; then thinking_done "$root" "$to"; fi
+  # "loh": its own words, not the agent's.
+  bash "$(dirname "${BASH_SOURCE[0]}")/speak.sh" loh "$who $what" >/dev/null 2>&1 || true
+}
+
 # note_failure <why>: in a queued worker, tell the sender where it reads.
 note_failure() {
+  speak_failure "$1"
   [[ -n "${LOH_SAY_WORKER:-}" && -n "${HC_TERMINAL_ID:-}" ]] || return 0
   local n="undelivered:$to: $1"
   hc label "$HC_TERMINAL_ID" "note=${n:0:60}" >/dev/null 2>&1 || true

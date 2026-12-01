@@ -672,6 +672,83 @@ voice_setting() {
   echo off
 }
 
+# wake_setting <workspace root>: print on or off, the wake word's switch
+# (<root>/.loh/wake-word, written by `loh wake-word`). Off unless it says on.
+wake_setting() {
+  local v=""
+  if [[ -f "$1/.loh/wake-word" ]]; then
+    read -r v _ <"$1/.loh/wake-word" || true
+  fi
+  [[ "$v" == on ]] && { echo on; return 0; }
+  echo off
+}
+
+# wake_running <workspace root>: true while the wake word's listener lives (it
+# holds .loh/wake/worker.lock).
+wake_running() {
+  local lock="$1/.loh/wake/worker.lock"
+  [[ -f "$lock" ]] && command -v flock >/dev/null 2>&1 && ! flock -n "$lock" true
+}
+
+# wake_state <workspace root>: print off, on (the switch is on and a listener
+# runs) or down (on, with no listener).
+wake_state() {
+  if [[ "$(wake_setting "$1")" != on ]]; then
+    echo off
+  elif wake_running "$1"; then
+    echo on
+  else
+    echo down
+  fi
+}
+
+# The office's marks for a message said by wake word: listening, then thinking,
+# then (speaking_name below) speaking.
+
+# listening_name <workspace root>: print who the wake word is hearing a message
+# for, or nothing. .loh/listening ("<name> <time>") counts only while a listener
+# lives, and for LOH_LISTENING_MAX seconds (default 120, longer than any
+# message), so a dead or stuck listener cannot leave the mark up.
+listening_name() {
+  local name="" since="" max="${LOH_LISTENING_MAX:-120}"
+  [[ -f "$1/.loh/listening" ]] && wake_running "$1" || return 0
+  read -r name since _ <"$1/.loh/listening" 2>/dev/null || true
+  [[ "$name" =~ ^[a-z0-9][a-z0-9._-]*$ && "$since" =~ ^[0-9]{1,12}$ ]] || return 0
+  (($(date +%s) - since <= max)) || return 0
+  printf '%s\n' "$name"
+}
+
+# thinking_names <workspace root>: print each agent that has a spoken message to
+# answer, one a line. .loh/thinking/<name> holds the time it was sent (and
+# "reading" once its reply is queued to be read). It is removed when the reply
+# starts being read, or the turn ends; after LOH_THINKING_MAX seconds (default
+# 900) it no longer counts, whatever became of it.
+thinking_names() {
+  local f since now max="${LOH_THINKING_MAX:-900}"
+  now="$(date +%s)"
+  for f in "$1"/.loh/thinking/*; do
+    [[ -f "$f" && "${f##*/}" =~ ^[a-z0-9][a-z0-9._-]*$ ]] || continue
+    since=""
+    read -r since _ <"$f" 2>/dev/null || true
+    [[ "$since" =~ ^[0-9]{1,12}$ ]] || continue
+    ((now - since <= max)) || continue
+    printf '%s\n' "${f##*/}"
+  done
+}
+
+# thinking_done <workspace root> <name>: take that agent's thinking mark down.
+thinking_done() { rm -f "$1/.loh/thinking/$2"; }
+
+# thinking_read <workspace root> <name>: take the mark down if its reply was on
+# its way to be read ("reading"): it is being read now, or never will be. The
+# mark of a message still waiting for its reply stays.
+thinking_read() {
+  local since="" reading=""
+  [[ -f "$1/.loh/thinking/$2" ]] || return 0
+  read -r since reading _ <"$1/.loh/thinking/$2" 2>/dev/null || true
+  [[ "$reading" != reading ]] || thinking_done "$1" "$2"
+}
+
 # speaking_name <workspace root>: print the agent whose voice is playing, or
 # nothing. .loh/speaking only counts while the player (`loh speak`'s worker)
 # holds its lock, so a file left by a player that died is ignored. The look

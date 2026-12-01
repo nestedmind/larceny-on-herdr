@@ -115,6 +115,68 @@ export function stopSpeakingCall(agent, loh) {
   return lohCall(["speak", "stop"], agent, loh);
 }
 
+// ---------- the marks of a spoken message ----------
+
+/** The ping's lines `listening <name>` (at most one) and `thinking <name>` (one per agent), lower-cased. */
+export function wakeMarks(out) {
+  const marks = { listening: "", thinking: [] };
+  for (const line of String(out || "").split("\n")) {
+    const m = /^(listening|thinking) (\S+)$/.exec(line.trim());
+    if (!m) continue;
+    if (m[1] === "listening") marks.listening = m[2].toLowerCase();
+    else marks.thinking.push(m[2].toLowerCase());
+  }
+  return marks;
+}
+
+/** The one mark over `name`: "listening", else "speaking", else "thinking", else "". `speaking` is who is being read. */
+export function markOf(name, marks, speaking) {
+  const who = String(name || "").toLowerCase();
+  if (!who) return "";
+  if (marks.listening === who) return "listening";
+  if (String(speaking || "").toLowerCase() === who) return "speaking";
+  return marks.thinking.includes(who) ? "thinking" : "";
+}
+
+// ---------- Listening: the wake word ----------
+
+// `loh wake-word on` returns once the listener has loaded its model, which can take a while on a busy machine.
+const WAKE_TIMEOUT = { on: 60000, off: 10000 };
+
+/**
+ * The line `wake-word <on|down>` of `loh office-ping`, which has it only while the wake word is on: "on" (listening),
+ * "down" (on, with no listener), "off" for a ping without it, or null when `out` is not a ping's answer.
+ */
+export function listeningSignal(out) {
+  const lines = String(out || "").split("\n").map((l) => l.trim());
+  for (const line of lines) {
+    const m = /^wake-word (on|down)$/.exec(line);
+    if (m) return m[1];
+  }
+  return lines.some((l) => /^chime (on|off)$/.test(l)) ? "off" : null;
+}
+
+/** The command the Listening button runs: `loh wake-word on|off`. */
+export function listeningCall(on, agent, loh) {
+  const verb = on ? "on" : "off";
+  return { cmd: loh || "loh", args: ["wake-word", verb], options: { cwd: (agent && agent.cwd) || undefined, timeout: WAKE_TIMEOUT[verb] } };
+}
+
+/** The mark beside the switch for a state of listeningSignal, or "starting"; "" for off, which has none. */
+export function listeningMark(state) {
+  return { on: "● Listening", starting: "○ Starting to listen…", down: "○ Not listening" }[state] || "";
+}
+
+const WAKE_ERRORS = { "no-mic": "no microphone found.", "no-engine": "speech-to-text isn't set up." };
+
+/** The message for a `loh wake-word` call that did not return 0. */
+export function listeningError(on, result) {
+  const first = String((result && result.stderr) || "").split("\n").map((l) => l.trim()).find(Boolean) || "";
+  const word = first.replace(/^loh:\s*/, "");
+  const why = Object.hasOwn(WAKE_ERRORS, word) ? WAKE_ERRORS[word] : word.slice(0, 120) || "loh did not report back";
+  return `Listening didn't ${on ? "start" : "stop"}: ${why}`;
+}
+
 // ---------- the Voices screen ----------
 
 export const GENDERS = [["she", "She"], ["he", "He"]];

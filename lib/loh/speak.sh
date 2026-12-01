@@ -145,8 +145,12 @@ play() {
     # A voice that cannot be made or played is skipped; the queue goes on.
     if printf '%s\n' "$text" | piper -m "$model" -f "$wav" >/dev/null 2>&1 8>&-; then
       printf '%s\n' "$name" >"$root/.loh/speaking"
+      # After the speaking mark is up, so the office always has one of the two.
+      thinking_read "$root" "$name"
       pw-play "$wav" >/dev/null 2>&1 8>&- || true
       rm -f "$root/.loh/speaking"
+    else
+      thinking_read "$root" "$name"
     fi
   done
 }
@@ -170,6 +174,11 @@ stop_all() {
     fi
   fi
   rm -f "$root/.loh/speaking" "$dir/current.wav"
+  # The replies that were waiting to be read never will be.
+  local mark
+  for mark in "$root"/.loh/thinking/*; do
+    [[ ! -f "$mark" ]] || thinking_read "$root" "${mark##*/}"
+  done
 }
 
 if [[ -n "${LOH_SPEAK_WORKER:-}" ]]; then
@@ -196,7 +205,10 @@ dir="$root/.loh/speak"
 
 text="$(printf '%s\n' "$*" | readable)"
 # Nothing to say once the code is gone.
-[[ "$text" =~ [[:alnum:]] ]] || exit 0
+[[ "$text" =~ [[:alnum:]] ]] || {
+  thinking_read "$root" "$name"
+  exit 0
+}
 
 for tool in piper pw-play flock setsid; do need "$tool"; done
 model="$(voice_model "$(voice_of "$root" "$name" | cut -d' ' -f2)")"

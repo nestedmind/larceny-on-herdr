@@ -55,4 +55,15 @@ printf 'chime %s\n' "$(chime_setting "$root")"
 printf 'voice %s\n' "$(voice_setting "$root")"
 speaking="$(speaking_name "$root")"
 [[ -z "$speaking" ]] || printf 'speaking %s\n' "$speaking"
+# The wake word, only while it is on: "wake-word on" while it listens,
+# "wake-word down" when no listener runs (the office's Listening mark).
+wake="$(wake_state "$root")"
+[[ "$wake" == off ]] || printf 'wake-word %s\n' "$wake"
+# The marks of a message said by wake word: "listening <name>" while it is
+# heard, and "thinking <name>" for each agent that has one to answer.
+listening="$(listening_name "$root")"
+[[ -z "$listening" ]] || printf 'listening %s\n' "$listening"
+while IFS= read -r name; do
+  [[ -z "$name" ]] || printf 'thinking %s\n' "$name"
+done < <(thinking_names "$root")
 exit 0
