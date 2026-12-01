@@ -73,6 +73,42 @@ SH
   [ "$(sent)" = 'say|--queue|amy|🎙 First this and then that.|from=' ]
 }
 
+@test "by default a 2.5 s gap inside a message does not cut it, and a 3 s silence ends it" {
+  heard "Amy, first this" "and then that." "and a stray line"
+  plan "say 1 2.5" "quiet 2.5" "say 2 1" "quiet 3.2" "say 3 1" "quiet 4"
+  listen_through
+  [ "$(sent)" = 'say|--queue|amy|🎙 First this and then that.|from=' ]
+}
+
+@test "pause 4 keeps a 3.5 s gap inside the message; pause 1 ends it after 1 s" {
+  loh_v wake-word pause 4
+  heard "Amy, first this" "and then that."
+  plan "say 1 2.5" "quiet 3.5" "say 2 1" "quiet 5"
+  listen_through
+  [ "$(sent)" = 'say|--queue|amy|🎙 First this and then that.|from=' ]
+  : >"$D/calls.log"
+  loh_v wake-word pause 1
+  heard "Amy, first this" "and then that."
+  plan "say 1 2.5" "quiet 1.5" "say 2 1" "quiet 5"
+  listen_through
+  [ "$(sent)" = 'say|--queue|amy|🎙 First this|from=' ]
+}
+
+@test "pause takes 1 to 6 seconds and refuses the rest with exit 2; status shows it" {
+  run --separate-stderr loh_v wake-word status
+  [ "${lines[1]}" = "pause 3 s" ]
+  loh_v wake-word pause 6
+  loh_v wake-word pause 1.5
+  run --separate-stderr loh_v wake-word status
+  [ "${lines[1]}" = "pause 1.5 s" ]
+  for v in 0 0.9 6.1 7 -1 abc ""; do
+    run --separate-stderr loh_v wake-word pause "$v"
+    [ "$status" -eq 2 ]
+  done
+  run --separate-stderr loh_v wake-word status
+  [ "${lines[1]}" = "pause 1.5 s" ]
+}
+
 @test "the name alone waits for the message that follows the chime" {
   heard "Scofield." "Is the build green?"
   plan "say 1 1" "quiet 1.5" "wait chime" "quiet 1" "say 2 1.5" "quiet 2"
@@ -82,7 +118,7 @@ SH
 
 @test "the name alone and then nothing says didn't catch that" {
   heard "Scofield." "Is the build green?"
-  plan "say 1 1" "quiet 9" "say 2 1.5" "quiet 2"
+  plan "say 1 1" "quiet 11" "say 2 1.5" "quiet 4"
   listen_through
   diff <(calls) <(printf '%s\n' 'chime|play' "speak|loh|didn't catch that")
 }
@@ -485,12 +521,12 @@ no_marks() { [ ! -e "$WS/.loh/listening" ] && [ -z "$(ls "$WS/.loh/thinking" 2>/
 
 listening() { [ -f "$WS/.loh/wake/worker.lock" ] && ! flock -n "$WS/.loh/wake/worker.lock" true; }
 not_listening() { ! listening; }
-setting() { loh_v wake-word status; }
+setting() { loh_v wake-word status | head -n 1; }
 
 @test "the wake word is off until it is switched on" {
   run --separate-stderr loh_v wake-word status
   [ "$status" -eq 0 ]
-  [ "$output" = off ]
+  [ "${lines[0]}" = off ]
   [ ! -e "$D/record.log" ]
 }
 

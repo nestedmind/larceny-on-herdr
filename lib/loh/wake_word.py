@@ -42,7 +42,8 @@ SPEECH_ON = 0.5  # the detector's score that starts speech
 SPEECH_OFF = 0.35  # and the score under which a frame counts as a pause
 PRE_ROLL = frames(0.5)  # kept from before speech starts, so the name is whole
 HEAD = frames(2.0)  # how much speech is heard before the name is looked for
-END_PAUSE = frames(1.2)  # a pause this long ends the message
+END_PAUSE = frames(3.0)  # a pause this long ends the message, unless Matt set another
+PAUSE_MIN, PAUSE_MAX = 1, 6  # seconds Matt may set it to (`loh wake-word pause`)
 MAX_SPEECH = frames(60)
 FOLLOW_UP = frames(6)  # after the name alone, how long the message may take
 TAIL = frames(0.8)  # after a voice ends, its echo is still not Matt
@@ -347,7 +348,8 @@ def log(text):
 class Speech:
     """One stretch of speech, from its first sound to the pause after it."""
 
-    def __init__(self, before):
+    def __init__(self, before, end_pause=END_PAUSE):
+        self.end_pause = end_pause  # the pause that ends this one
         self.audio = [f for f, _, _ in before]
         self.echo = any(g for _, g, _ in before)
         self.texts = {t for _, _, t in before if t}  # what was being read
@@ -376,6 +378,18 @@ class Listener:
         self.chime = None  # (first, end) of the frames the chime sounds in
         self.deaf = False
 
+    def end_pause(self):
+        """The pause that ends a message, read when speech starts, so a change
+        of <workspace>/.loh/wake-pause applies from the next message."""
+        try:
+            with open(os.path.join(self.crew.root, ".loh", "wake-pause")) as f:
+                seconds = float(f.readline().strip())
+        except (OSError, ValueError, AttributeError):
+            return END_PAUSE
+        if not PAUSE_MIN <= seconds <= PAUSE_MAX:
+            return END_PAUSE
+        return frames(seconds)
+
     def hush_chime(self, index, frame):
         """The chime comes back through the microphone, with no voice marked as
         playing. While Matt waits for it, its frames are made silent. While he
@@ -403,7 +417,7 @@ class Listener:
         s = self.speech
         if s is None:
             if score >= SPEECH_ON:
-                s = self.speech = Speech(self.before)
+                s = self.speech = Speech(self.before, self.end_pause())
                 self.before.clear()
             else:
                 self.before.append((frame, guarded, text))
@@ -424,7 +438,7 @@ class Listener:
         if s.echo:
             self.hear_echo(s)
         else:
-            self.hear(s, s.pause >= END_PAUSE or s.length >= MAX_SPEECH)
+            self.hear(s, s.pause >= s.end_pause or s.length >= MAX_SPEECH)
 
     def hear(self, s, ended):
         if not s.drop:
