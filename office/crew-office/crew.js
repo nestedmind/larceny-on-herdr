@@ -6,12 +6,14 @@
 // World units are the design prototype's: the floor is 288 high and at least 480 wide.
 export const ROOM_H = 120;
 export const DESK_H = 16;
-export const REPO_W = 150;
+// The top row: a repo room and the meeting room at their narrowest, and the leads room, which is always this wide.
+export const REPO_W = 90;
+export const MEET_W = 90;
+export const LEADS_W = 150;
 export const WORLD_H = 288;
 export const LANE_Y = 140;
 export const WALK_SPEED = 62;
 const BASE_W = 480;
-const SIDE_W = 90;
 const ROW_Y = 160;
 const ROW_H = 128;
 
@@ -511,6 +513,12 @@ function podDesks(room, keys) {
     mkDesk(keys[2], room.key, px - 15, 58 + dy, "s"), mkDesk(keys[3], room.key, px + 15, 58 + dy, "s")];
 }
 
+/**
+ * The left edge, in the prototype's coordinates, of the MEET_W units the meeting room's furniture and chairs are written
+ * in: in the middle of the room's plan.
+ */
+export const meetLeft = (room) => room.x0 + (room.w0 - MEET_W) / 2;
+
 export function repoDesks(room) {
   return podDesks(room, [1, 2, 3, 4].map((n) => `${room.key}:${n}`));
 }
@@ -524,19 +532,24 @@ export function leadsDesks(room) {
  * The floor plan, from the prototype: a row of repo rooms (one per repo, four desks each), then the
  * leads room and the meeting room; a corridor; then Matt's room, kitchen, lounge, ping pong and the
  * rest room. The prototype's floor is at least 480 wide and 288 high; `aspect` (the pane's width
- * over its height) makes it match the pane. Extra width is shared across the rooms of each row, and
- * extra height across the two rows and the corridor in proportion to their height.
+ * over its height) makes it match the pane. Extra width is shared across the rooms of the bottom
+ * row, and in the top row across the repo rooms and the meeting room only (the leads room is always
+ * LEADS_W wide); extra height across the two rows and the corridor in proportion to their height.
+ * With few repos the top row would fall short of the floor's 480, so the plan itself then has wider
+ * repo and meeting rooms, which the prototype's two-repo floor shows.
  */
 export function worldFor(repoNames = [], aspect = 0, names = null) {
   const nm = names || DEFAULT_NAMES;
   const repos = [...new Set(repoNames)];
   const n = repos.length;
-  const topW = n * REPO_W + 2 * SIDE_W;
+  // The plan's width for each repo room and for the meeting room.
+  const side = Math.max(REPO_W, MEET_W, (BASE_W - LEADS_W) / (n + 1));
+  const topW = (n + 1) * side + LEADS_W;
   const { W, H } = floorSize(Math.max(topW, BASE_W), aspect);
-  const rooms = repos.map((r, i) => mkRoom("repo:" + r, "repo", r, "top", [i * REPO_W, 0, REPO_W, ROOM_H], i * REPO_W + REPO_W / 2));
-  const leftEdge = n * REPO_W;
-  rooms.push(mkRoom("leads", "leads", `${nm.coordinator} · ${nm.reviewer}`, "top", [leftEdge, 0, SIDE_W, ROOM_H], leftEdge + 45));
-  rooms.push(mkRoom("meet", "meet", "meeting", "top", [leftEdge + SIDE_W, 0, SIDE_W, ROOM_H], leftEdge + SIDE_W + 45));
+  const rooms = repos.map((r, i) => mkRoom("repo:" + r, "repo", r, "top", [i * side, 0, side, ROOM_H], i * side + side / 2));
+  const leftEdge = n * side;
+  rooms.push(mkRoom("leads", "leads", "leads", "top", [leftEdge, 0, LEADS_W, ROOM_H], leftEdge + LEADS_W / 2));
+  rooms.push(mkRoom("meet", "meet", "meeting", "top", [leftEdge + LEADS_W, 0, side, ROOM_H], leftEdge + LEADS_W + side / 2));
   rooms.push(mkRoom("matt", "matt", nm.person || OWNER_WORD, "bottom", [0, ROW_Y, 96, ROW_H], 50));
   rooms.push(mkRoom("kitchen", "kitchen", "kitchen", "bottom", [96, ROW_Y, 100, ROW_H], 146));
   rooms.push(mkRoom("lounge", "lounge", "lounge", "bottom", [196, ROW_Y, 104, ROW_H], 284));
@@ -550,11 +563,12 @@ export function worldFor(repoNames = [], aspect = 0, names = null) {
   const botH = ROW_H + (extra * ROW_H) / WORLD_H;
   for (const row of ["top", "bottom"]) {
     const rs = rooms.filter((r) => r.row === row);
-    const gw = (W - rs.reduce((s, r) => s + r.w0, 0)) / rs.length;
+    const grows = rs.filter((r) => r.kind !== "leads");
+    const gw = (W - rs.reduce((s, r) => s + r.w0, 0)) / grows.length;
     let x = 0;
     for (const r of rs) {
-      r.gw = gw; r.gh = (row === "top" ? topH : botH) - r.h0;
-      r.x = x; r.w = r.w0 + gw; r.sx = r.x - r.x0;
+      r.gw = grows.includes(r) ? gw : 0; r.gh = (row === "top" ? topH : botH) - r.h0;
+      r.x = x; r.w = r.w0 + r.gw; r.sx = r.x - r.x0;
       r.y = row === "top" ? 0 : topH + corrH; r.h = row === "top" ? topH : botH; r.sy = r.y - r.y0;
       x += r.w;
     }
@@ -571,7 +585,7 @@ export function worldFor(repoNames = [], aspect = 0, names = null) {
   const mattDesk = mkDesk("matt", "matt", mattAt.x, mattAt.y, "s", 46);
 
   const meet = room("meet");
-  const seat = (id, x, face) => ({ ...at(meet, meet.x0 + x, 50), face });
+  const seat = (id, x, face) => ({ ...at(meet, meetLeft(meet) + x, 50), face });
   const pts = (key, list) => list.map(([x, y]) => at(room(key), x, y));
   const spots = {
     kitchen: pts("kitchen", [[126, 216], [166, 216], [126, 246], [166, 246], [146, 206], [146, 256]]),
@@ -583,9 +597,9 @@ export function worldFor(repoNames = [], aspect = 0, names = null) {
   // The meeting table's chairs, less the two Yoda and Sara sit in: each faces the table. Kept apart from `spots`, which
   // is the prototype's.
   const meetingSpots = [[20, 66, "e"], [70, 66, "w"], [34, 32, "s"], [56, 32, "s"], [34, 86, "n"], [56, 86, "n"]]
-    .map(([x, y, face]) => ({ ...at(meet, meet.x0 + x, y), face }));
+    .map(([x, y, face]) => ({ ...at(meet, meetLeft(meet) + x, y), face }));
   // The meeting table, in world units: the floor draws it, and the laptops lie on its edges.
-  const meetTable = { ...at(meet, meet.x0 + 25, 40), w: 40, h: 36 };
+  const meetTable = { ...at(meet, meetLeft(meet) + 25, 40), w: 40, h: 36 };
   return {
     W, H, rooms, desks, mattDesk, spots, meetingSpots, meetTable,
     corr: { y: topH, h: corrH },
@@ -987,12 +1001,19 @@ export function rallyOf(people) {
 export function screensSeen(L, rest) {
   const out = { ...L.screens };
   for (const p of L.people) {
-    if (!p.desk || !(p.desk in out) || out[p.desk] !== "work") continue;
-    if (!rest[p.id]) out[p.desk] = "dim";
+    if (p.desk && p.desk in out) out[p.desk] = screenAtRest(out[p.desk], rest[p.id]);
   }
-  if (out.matt === "work" && !rest.matt) out.matt = "dim";
+  out.matt = screenAtRest(out.matt, rest.matt);
   return out;
 }
+
+/** A screen (a desk's, or a meeting-room laptop's) as seen: `work` only while its owner is at rest on their seat. */
+export function screenAtRest(screen, rest) {
+  return screen === "work" && !rest ? "dim" : screen;
+}
+
+// What the screen in front of someone shows for their state: work, a blocked agent's perm, q or esc, else dim.
+const screenOf = (p) => (p.state === "working" ? "work" : p.state === "blocked" ? (p.kind === "permission" ? "perm" : p.kind === "question" ? "q" : "esc") : "dim");
 
 /** Whether herdr's focus has just moved onto one of `open` (addresses of terminals opened from the office): the last focus was elsewhere. */
 export function focusArrived(focusedTerminal, lastFocus, open) {
@@ -1431,7 +1452,10 @@ export function layoutCrew(crew, repoList = [], aspect = 0, opts = {}) {
   dog.place = "dog";
 
   // The advisor and the teacher, by their cast role (so a renamed roster's), get a laptop on the table at any meeting chair.
-  for (const p of people) p.laptop = p.place === "meeting" && (p.role === "advisor" || p.role === "teacher");
+  for (const p of people) {
+    p.laptop = p.place === "meeting" && (p.role === "advisor" || p.role === "teacher");
+    p.lapScreen = p.laptop ? screenOf(p) : null;
+  }
 
   // Name tags sit below a person, above one who sits at the top row of a pod or of the meeting table (a top chair faces
   // south, and the table, with any laptop, lies below it).
@@ -1444,11 +1468,11 @@ export function layoutCrew(crew, repoList = [], aspect = 0, opts = {}) {
   const screens = {};
   for (const p of people) {
     if (!p.desk || p.id === "matt") continue;
-    if (p.place !== "desk") { screens[p.desk] = "dim"; continue; }
-    screens[p.desk] = p.state === "working" ? "work" : p.state === "blocked" ? (p.kind === "permission" ? "perm" : p.kind === "question" ? "q" : "esc") : "dim";
+    screens[p.desk] = p.place === "desk" ? screenOf(p) : "dim";
   }
   screens.matt = out ? "off" : seated ? "work" : "dim";
-  for (const p of people) if (p.id !== "matt") p.typing = p.state === "working" && p.place === "desk";
+  // At a keyboard: their own desk's, or the laptop in front of them at the meeting table.
+  for (const p of people) if (p.id !== "matt") p.typing = p.state === "working" && (p.place === "desk" || p.laptop);
 
   const rally = people.filter((p) => p.spot === "pong:0" || p.spot === "pong:1").length === 2;
   const next = wakes.filter((w) => w > 0);

@@ -10,21 +10,23 @@ export const LIMIT = 1;
 
 const worldOf = (P, n) => {
   const a = P.ROOMS.api;
+  // The prototype's rule for the top row (ROOM_W): each repo room and the meeting room are as wide as each other, their
+  // least width or whatever fills the prototype's floor beside the leads room, whose width never changes.
+  const side = Math.max(P.ROOM_W.repo, P.ROOM_W.meet, (P.W - P.ROOM_W.leads) / (n + 1));
   const rooms = new Map();
-  for (let i = 0; i < n; i++) rooms.set("#" + i, { ...a, x: a.x + i * a.w, door: a.door + i * a.w });
-  const moved = (n - 2) * a.w;
-  for (const k of ["leads", "meet"]) rooms.set(k, { ...P.ROOMS[k], x: P.ROOMS[k].x + moved, door: P.ROOMS[k].door + moved });
+  for (let i = 0; i < n; i++) rooms.set("#" + i, { ...a, x: i * side, w: side, door: i * side + side / 2 });
+  rooms.set("leads", { ...P.ROOMS.leads, x: n * side, w: P.ROOM_W.leads, door: n * side + (P.ROOMS.leads.door - P.ROOMS.leads.x) });
+  const meetX = n * side + P.ROOM_W.leads;
+  rooms.set("meet", { ...P.ROOMS.meet, x: meetX, w: side, door: meetX + side / 2 });
   for (const k of ["matt", "kitchen", "lounge", "pong", "rest"]) rooms.set(k, P.ROOMS[k]);
   // Desks, by the office's room key: repo rooms repeat the prototype's api pod; leads moves with its room.
   const desks = new Map();
+  const moveBy = (d, dx) => ({ ...d, x: d.x + dx, cx: d.cx + dx, seat: { x: d.seat.x + dx, y: d.seat.y } });
   const pod = P.DESKS.filter((d) => d.room === "api");
-  for (let i = 0; i < n; i++) pod.forEach((d, j) => desks.set(`#${i}:${j + 1}`, { ...d, x: d.x + i * a.w, cx: d.cx + i * a.w, seat: { x: d.seat.x + i * a.w, y: d.seat.y } }));
-  for (const key of ["opemipo", "maya", "scofield", "amy"]) {
-    const d = P.DESKS.find((q) => q.key === key);
-    desks.set(key, { ...d, x: d.x + moved, cx: d.cx + moved, seat: { x: d.seat.x + moved, y: d.seat.y } });
-  }
+  for (let i = 0; i < n; i++) pod.forEach((d, j) => desks.set(`#${i}:${j + 1}`, moveBy(d, rooms.get("#" + i).door - a.door)));
+  for (const key of ["opemipo", "maya", "scofield", "amy"]) desks.set(key, moveBy(P.DESKS.find((q) => q.key === key), rooms.get("leads").door - P.ROOMS.leads.door));
   desks.set("matt", P.MATT_DESK);
-  const shift = (o) => ({ ...o, x: o.x + moved });
+  const shift = (o) => ({ ...o, x: o.x + rooms.get("meet").door - P.ROOMS.meet.door });
   return { rooms, desks, spots: P.SPOTS, meetSeats: { yoda: shift(P.MEET_SEATS.yoda), sara: shift(P.MEET_SEATS.sara) }, bed: P.DOG_BED };
 };
 
@@ -72,7 +74,9 @@ export const CHECKS = {
       for (const q of rs) { f.axis("rooms", q.key, "row-contiguous", q.x, [x, x]); x = q.x + q.w; }
       f.axis("rooms", row + "-row", "fills-floor", x, [L.W, L.W]);
     }
-    f.axis("rooms", "floor", "width-at-least-prototype", Math.max(L.W, P.W), [L.W, L.W]);
+    const leads = keyed("leads");
+    if (leads) f.axis("rooms", leads.key, "w", leads.w, [P.ROOM_W.leads, P.ROOM_W.leads]);
+    f.axis("rooms", "floor", "width-at-least-prototype",Math.max(L.W, P.W), [L.W, L.W]);
   },
 
   /** Desks, their seats, Matt's desk, the standing spots, the meeting seats and the dog's bed. */
@@ -217,14 +221,19 @@ export const CHECKS = {
       const where = a ? [a.repo, a.pr, a.round].some(Boolean) : false;
       const w = a ? t.w : (p.name.length + (p.running || p.id === "matt" || p.id === "dog" ? 0 : 9)) * 6.4 + 26;
       const h = a ? 4 + 13 + 11 + (where ? 11 : 0) + (a.withMatt ? 13 : 0) : 17;
-      items.push({ p, t, d, w, h, up: sideOf(p) === "n" });
+      // The office's rule for the top row's narrow rooms (not the prototype's): the tag of someone at a desk or at the
+      // meeting table stays 2 px inside that room. (An upper tag at the table has its own rules; no case has one.)
+      const desk = p.place === "desk" ? deskBy.get(p.desk) : null;
+      const room = desk ? L.rooms.find((q) => q.key === desk.room) : p.place === "meeting" && p.face !== "s" ? L.rooms.find((q) => q.kind === "meet") : null;
+      const held = (x) => (room ? Math.min(Math.max(x, room.x * k + 2), Math.max(room.x * k + 2, (room.x + room.w) * k - w - 2)) : x);
+      items.push({ p, t, d, w, h, held, up: sideOf(p) === "n" });
     }
     // The prototype's own rules, in its units (u = px a unit here): a 0.6 unit gap, the tag kept 2 units inside the
     // floor's edges, and pulled back inside the bottom edge. Nothing here is taken from the office. Where the office
     // differs, the difference is listed in KNOWN (cases.mjs) with its ticket and is not counted as a failure.
     const placed = [];
     for (const a of [...items].sort((s, u) => s.d.y - u.d.y || s.d.x - u.d.x)) {
-      const x0 = a.d.x - a.w / 2; // the prototype tests overlap on the unclamped box
+      const x0 = a.held(a.d.x - a.w / 2); // the prototype tests overlap on the box before the floor's edges hold it
       let y = a.up ? a.d.y - 10 * k - a.h : a.d.y + 9 * k;
       for (let i = 0; i < 4; i++) {
         const hit = placed.find((q) => x0 < q.x + q.w && q.x < x0 + a.w && y < q.y + q.h && q.y < y + a.h);
@@ -233,7 +242,7 @@ export const CHECKS = {
       }
       y = Math.max(2 * k, y);
       placed.push({ x: x0, y, w: a.w, h: a.h });
-      const left = Math.min(Math.max(a.d.x, a.w / 2 + 2 * k), fw - a.w / 2 - 2 * k) - a.w / 2;
+      const left = a.held(Math.min(Math.max(a.d.x, a.w / 2 + 2 * k), fw - a.w / 2 - 2 * k) - a.w / 2);
       f.px("tags", a.p.id, "x", a.t.x, left);
       f.px("tags", a.p.id, "y", a.t.y, Math.min(y, r.floorBox.h - a.h - 2 * k));
     }

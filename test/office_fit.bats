@@ -39,8 +39,8 @@ const L = crew.layoutCrew([], ["api", "web"], 16 / 9);
 const w = (row) => L.rooms.filter((r) => r.row === row).map((r) => r.w.toFixed(1)).join(",");
 console.log(L.W, L.H, w("top"), w("bottom"));'
   [ "$status" -eq 0 ]
-  # 32 extra: 8 to each of the four top rooms, 6.4 to each of the five below
-  [ "$output" = "512 288 158.0,158.0,98.0,98.0 102.4,106.4,110.4,102.4,90.4" ]
+  # 32 extra: a third to each of the two repo rooms and the meeting room, none to the leads room; 6.4 to each of the five below
+  [ "$output" = "512 288 120.7,120.7,150.0,120.7 102.4,106.4,110.4,102.4,90.4" ]
 }
 
 @test "extra height is shared across the two rows and the corridor (4:3)" {

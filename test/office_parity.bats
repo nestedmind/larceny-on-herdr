@@ -11,7 +11,7 @@ setup() {
   [ -x "${PARITY_CHROME:-/usr/bin/google-chrome}" ] || skip "headless Chrome not installed"
   local main
   main="$(dirname "$(git -C "$REPO_ROOT" rev-parse --path-format=absolute --git-common-dir)")"
-  PROTO="${PARITY_PROTO:-$main/.larceny/office/crew-office.html}"
+  PROTO="${PARITY_PROTO:-$main/.larceny/office/crew-office-rooms.html}"
   [ -f "$PROTO" ] || skip "the prototype page is not available (PARITY_PROTO)"
   TOOL="$REPO_ROOT/test/office-parity"
   parity_setup
@@ -182,8 +182,8 @@ live() { node "$TOOL/live.mjs" --crew "$TOOL/fixtures/crew.json" --out "$BATS_TE
   run live --shot "$BATS_TEST_TMPDIR/fault.png" --all
   [ "$status" -eq 1 ]
   [[ "$output" =~ sideways\ offset\ =\ (9\.[5-9]|10\.[0-4])%\ of\ x ]]
-  [[ "$output" == *"scofield x: off 132"* ]]
-  [[ "$output" == *"amy x: off 144"* ]]
+  [[ "$output" == *"scofield x: off 112"* ]]
+  [[ "$output" == *"amy x: off 124"* ]]
 }
 
 @test "live: a person who is not found fails the run" {
@@ -256,12 +256,12 @@ use_fakes() {
   [[ "$output" == *" y: office"* ]]
 }
 
-@test "the known differences are exactly the ones listed (#29): 8, 1, 4 and 3 in the four cases, and 2, 6, 1, 3, 1 and 5 in the six seating cases" {
+@test "the known differences are exactly the ones listed (#29): 7, 1, 4 and 3 in the four cases, and 1, 6, 1, 3, 1 and 4 in the six seating cases" {
   run node "$TOOL/run.mjs"
   [ "$status" -eq 0 ]
-  [[ "$output" == *"two-repos-native"*"8 known"* && "$output" == *"two-repos-16x9"*"1 known"* ]]
+  [[ "$output" == *"two-repos-native"*"7 known"* && "$output" == *"two-repos-16x9"*"1 known"* ]]
   [[ "$output" == *"two-repos-narrow"*"4 known"* && "$output" == *"six-repos"*"3 known"* ]]
-  [ "$(grep -c 'known (#29)' <<< "$output")" -eq 34 ]
+  [ "$(grep -c 'known (#29)' <<< "$output")" -eq 31 ]
 }
 
 # The tool in a temp dir, so a test can change its list of known differences.
