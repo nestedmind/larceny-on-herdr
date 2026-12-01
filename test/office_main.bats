@@ -2034,6 +2034,33 @@ for (const [w, h] of [[1700, 800], [2400, 900]]) console.log(check(six, w, h));'
   [ "${lines[7]}" = "matt+sara clear" ]
 }
 
+@test "a top-row meeting tag stays off the wall screen where there is room beside it" {
+  run office_js '
+const crew = await import("./crew.mjs");
+const T = (name, role, repo, extra = {}) => ({ address: "t" + name, name, state: "live", agent: "claude", status: "working", labels: { crew: "sandbox", role, task: repo ? repo + "#190" : "", ...extra } });
+const check = (terminals, w, h) => {
+  globalThis.TERMS = terminals; fresh(); office.size = { width: w, height: h };
+  let root; for (let i = 0; i < 60; i++) { later(3000); root = render(); timers.filter((t) => !t.cancelled).forEach((t) => { t.cancelled = true; t.fn({ notify() {} }); }); }
+  const L = office.layoutNow, k = crew.fitScale(office.size, L).k, meet = L.rooms.find((r) => r.kind === "meet");
+  // The screen as the floor draws it: 38 by 11, 26 into the room and 6 down, in the middle of however wide the room has grown.
+  const sx = (meet.x0 + 26 + meet.sx + meet.gw / 2) * k, screen = { x0: sx, y0: (6 + meet.sy) * k, x1: sx + 38 * k, y1: (17 + meet.sy) * k };
+  const ups = L.people.filter((p) => p.place === "meeting" && p.face === "s").map((p) => {
+    const n = find(root, p.agent ? "tag-" + p.agent.address : "tag-" + p.id);
+    const x0 = p.x * k + n.props.left[0], y0 = p.y * k + n.props.top[0];
+    const x1 = x0 + (p.agent ? n.props.w[0] : p.name.length * 6.4 + 26), y1 = y0 + (p.agent ? 4 + 13 + 11 + 11 : 17);
+    return { id: p.id, on: x0 < screen.x1 - 0.01 && screen.x0 < x1 - 0.01 && y0 < screen.y1 - 0.01 && screen.y0 < y1 - 0.01 };
+  });
+  return ups.map((u) => u.id).sort().join("+") + " " + (ups.filter((u) => u.on).map((u) => u.id + ":screen").join(",") || "clear");
+};
+const M = { meeting: "1" };
+const sara = [T("scofield", "coordinator", ""), T("sara", "teacher", "api", M)];
+const two = [T("scofield", "coordinator", "api", { ...M, matt: "out" }), ...["amy", "sheba", "sucre", "whip"].map((n) => T(n, n === "amy" ? "reviewer" : "coder", "api", M))];
+for (const crewNow of [sara, two]) console.log(check(crewNow, 1990, 1000));'
+  [ "$status" -eq 0 ]
+  [ "${lines[0]}" = "matt+sara clear" ]
+  [ "${lines[1]}" = "scofield+sucre clear" ]
+}
+
 @test "the laptop is drawn under the people, and with the lights off drawn again over the night" {
   run office_js "$LAPTOP"'
 const order = (root) => { const ids = all(root.node).map(id).filter(Boolean); return [ids.indexOf("laptop-yoda"), ids.indexOf("m-yoda"), ids.indexOf("laptop-night-yoda"), ids.indexOf("hit-yoda")]; };

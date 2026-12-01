@@ -12,7 +12,7 @@ import { terminals, panes, run, exec, appHome, notify, props, theme, settings, l
 import { OFFICE_PING_MS, confettiPieces, pingCall, newToasts, toastStep, toastDismiss, toastPhase, TOAST_SLIDE_MS, seededRand, rallyOf, standLook, MATT_SEAT_HOLD, mattSeatedAt, restAt, screensSeen, snapStay, LIGHTS_KEY, LIGHTS_SEEN_KEY, lightsFrom, lightsSignal, lightsValue, chimeSignal, chimeCall, chimePlayCall, cheerDone, PAD, TYPING_HOLD, aspectOf, doArgs, findNode as findNodeById, entryFor, floorKey, focusArrived, idleMinutesOf, mattTypingAt, newMemory, pickIdleMs, recoveryFor, chatGone, clampPanelW, crewOf, fullTerminalOverlay, termId, modNameOf, modScanCall, resolveModName, holdersAcquire, holdersRelease, panelWidthKey, PANEL_MIN, serialQueue, settingsCall, termHeld, fitScale, fullscreenPlan, restoreSteps, stageBg, layoutCrew, legsOf, prsCall, PRS_EVERY_MS, REPOS_EVERY_MS, lockCall, nextGoal, officePane, pathTo, pickWorkspace, posAt, repoNames, reposCall, crewCall, namesOf, reactDirCall, reactDirOf, stackTags, stageSize, startCall, startPlan, unlockCall, walkChain, WALK_SPEED, workspaceDir, mattOutOf, backCall, hiddenAt, mattOutStep } from "./crew.js";
 import { speakingSignal, stopSpeakingCall, listenCall, VOICE_PING_MS, voiceCall, voiceSignal } from "./voice.js";
 import { VoicesPopover } from "./voicespop.js";
-import { BLOCKED, PAL, SLOTS, ball, confettiEls, dogEls, figureBox, floorLayer, floorSvg, floorSvgName, glow, hitBox, labels, laptopEl, mover, nightLayers, personEls, placeLaptops, roomNameBox, speakingEl, Layer } from "./draw.js";
+import { BLOCKED, PAL, SLOTS, ball, confettiEls, dogEls, figureBox, floorLayer, floorSvg, floorSvgName, glow, hitBox, labels, laptopEl, mover, nightLayers, personEls, placeLaptops, roomNameBox, speakingEl, wallScreen, Layer } from "./draw.js";
 import { imagePath } from "./photos.js";
 import * as fs from "fs/promises";
 import { Panel } from "./panel.js";
@@ -1258,7 +1258,9 @@ export default class CrewOffice extends View {
       const bounds = up && p.place === "meeting" ? { top: u(2), left: 2, right: u(L.W) - w - 2 } : undefined;
       return { id: p.id, p, w, h, m, up, bounds, x: left, y: up ? u(m.y - 10) - h : u(m.y + 9) };
     });
-    const tops = stackTags(sized.filter((s) => !s.m.walking), [roomNameBox(L.rooms.find((r) => r.kind === "meet"), k)]);
+    const screen = wallScreen(L);
+    const tops = stackTags(sized.filter((s) => !s.m.walking), [roomNameBox(L.rooms.find((r) => r.kind === "meet"), k),
+      { x: u(screen.x), y: u(screen.y), w: u(screen.w), h: u(screen.h) }]);
     const tags = sized.map((s) => {
       // Where the tag's corner is from the person, in px.
       const off = s.m.walking ? { x: -s.w / 2, y: u(9) } : { x: tops.x.get(s.id) - u(s.m.x), y: Math.max(u(2), tops.get(s.id)) - u(s.m.y) };
