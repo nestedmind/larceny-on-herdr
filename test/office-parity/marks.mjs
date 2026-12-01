@@ -22,6 +22,9 @@ const d = mkdtempSync(join(tmpdir(), "marks-"));
 mkdirSync(join(d, "node_modules/gpui-kit"), { recursive: true });
 writeFileSync(join(d, "package.json"), '{"type":"module"}');
 writeFileSync(join(d, "node_modules/gpui-kit/index.js"), `
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+const MOD = ${JSON.stringify(mod)};
 const css = { absolute: () => "position:absolute", flex: () => "display:flex", items_center: () => "align-items:center", justify_center: () => "justify-content:center",
   left: (v) => "left:" + v + "px", top: (v) => "top:" + v + "px", w: (v) => "width:" + v + "px", h: (v) => "height:" + v + "px",
   rounded: (v) => "border-radius:" + v + "px", rounded_full: () => "border-radius:50%", border: (v) => "border:" + v + "px solid", border_color: (v) => "border-color:" + v,
@@ -39,13 +42,18 @@ function el() {
   return p;
 }
 export const div = el;
-export const svg = () => el();
+export const svg = (path) => { const e = el(); e.node.icon = path; return e; };
 globalThis.window = { paint_path: (path, fill) => { const e = el(); e.node.path = path; e.node.fill = fill; return e; } };
 const mk = () => { const cmds = []; const b = new Proxy({}, { get: (t, k) => k === "build" ? () => ({ cmds }) : (...a) => { cmds.push([k, ...a]); return b; } }); return b; };
 export const PathBuilder = { fill: mk, stroke: mk };
 export function html(e) {
   const n = e.node || e;
   if (typeof n === "string") return n;
+  if (n.icon) {
+    // An icon of the mod (mods/<mod>/icons/NAME.svg), tinted by the colour it is given, as herdr tints it: its black becomes that colour.
+    const file = readFileSync(join(MOD, "icons", n.icon.split("/").pop()), "utf8").replace(/#000/g, n.style.find((s) => s.startsWith("color:")).slice(6));
+    return '<div style="position:absolute;left:0;top:0;width:100%;height:100%">' + file.replace("<svg ", '<svg style="width:100%;height:100%" ') + "</div>";
+  }
   if (n.path) {
     const dd = n.path.cmds.map((c) => c[0] === "close" ? "Z" : c[0] === "move_to" ? "M" + c[1] + " " + c[2] : c[0] === "line_to" ? "L" + c[1] + " " + c[2] : c[0] === "arc_to" ? "A" + c[1] + " " + c[2] + " 0 0 1 " + c[6] + " " + c[7] : "").join("");
     return '<svg style="position:absolute;left:0;top:0;width:100%;height:100%;overflow:visible"><path d="' + dd + '" fill="' + n.fill + '"/></svg>';

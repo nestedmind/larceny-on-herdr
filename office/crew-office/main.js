@@ -1294,8 +1294,11 @@ export default class CrewOffice extends View {
     // session whether or not they have a mark, so a mark that appears mid-walk is already where the figure is.
     const speakMarks = L.people.filter((p) => !!p.agent).map((p) => {
       const m = mo.get(p.id);
-      const draw = MARK_ELS[markOf(p.agent.rawName || p.agent.name, this.marks, this.speaking)];
-      return mover("sm-" + p.id, m.from, m.chain, k, m.walking, (draw && draw(p, k, L)) || div());
+      const kind = markOf(p.agent.rawName || p.agent.name, this.marks, this.speaking);
+      const draw = MARK_ELS[kind];
+      // The kind is in the mover's id: a mover that keeps its id while its mark changes kept the old mark's boxes drawn
+      // under the new one (the ear and the bars at once). A new id is a new element, with nothing of the old one.
+      return mover(`sm-${p.id}${kind ? "-" + kind : ""}`, m.from, m.chain, k, m.walking, (draw && draw(p, k, L, () => MOD)) || div());
     });
 
     // Name tags. Someone at rest has a tag where it clears the others (stacked, and kept on the floor);

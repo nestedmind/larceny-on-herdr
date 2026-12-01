@@ -2509,6 +2509,22 @@ console.log(seen.join(" "));'
   [ "$output" = "none listen-sheba listen-sheba think-sheba speak-sheba speak-sheba none" ]
 }
 
+@test "a mark that changes leaves nothing of the old one: the mover's id names the mark, and only the current mark's elements exist" {
+  run office_js "$lights_ping$voice_marks"'
+const movers = () => all(render().node).map(id).filter((i) => /^sm-sheba(-[a-z]+)?$/.test(i || "")).join(",");
+const state = () => marked() + " " + movers();
+const seen = [];
+const step = async (out) => { answer.out = "chime on\nvoice on\nwake-word on\n" + out; await ping(); seen.push(state()); };
+await step("listening sheba\n");
+await step("speaking sheba\n");
+await step("");
+await step("thinking sheba\n");
+await step("speaking sheba\n");
+console.log(seen.join("|"));'
+  [ "$status" -eq 0 ]
+  [ "$output" = "listen-sheba sm-sheba-listening|speak-sheba sm-sheba-speaking|none sm-sheba|think-sheba sm-sheba-thinking|speak-sheba sm-sheba-speaking" ]
+}
+
 @test "two agents can each have a mark, and a ping that fails takes them all down" {
   run office_js "$lights_ping$voice_marks"'
 answer.out = "chime on\nwake-word on\nlistening sucre\nthinking sheba\nthinking sucre\n"; await ping();

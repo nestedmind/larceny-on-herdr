@@ -789,21 +789,16 @@ function wakeMark(p, k, world, id, tail, parts) {
 }
 
 /**
- * The listening mark: the speech bubble's shape with an ear that pulses. The ear is one box, the bubble's own, so it
- * pulses as one: the outer ear and its lobe in the ink, a groove and the canal cut into it in the bubble's colour, and a
- * patch of ink that opens the groove into a curl.
+ * The listening mark: the speech bubble's shape with a line ear that pulses. The ear is Maya's: the outline of an ear
+ * (rim, lobe and one inner fold) in the speaking bars' stroke (1.1 units, round ends), in the ink. Curves cannot be made
+ * from rounded boxes, so it is icons/ear.svg, which fills the bubble's box and is tinted through svg() as the
+ * panel's icons are. `mod` (a function) gives the mod's folder name under herdr's mods/.
  */
-export function listeningEl(p, k, world) {
-  return wakeMark(p, k, world, "listen", (g, x, y) => bubble(g, x, y, "", PAL.chip, PAL.chip, k), (box) => {
-    const part = (x, y, w, h, r) => div().absolute().left(x * k).top(y * k).w(w * k).h(h * k).rounded(r * k);
-    return [box(-4.5, -5, 9, 9).id(`listen-${p.id}-ear`).loop("opacity", { from: 0.45, to: 1, period: 700 }).children([
-      part(1.7, 0.7, 5.6, 5.6, 2.8).bg(PAL.screenInk),
-      part(3.0, 4.6, 2.8, 3, 1.4).bg(PAL.screenInk),
-      part(2.9, 1.9, 3.2, 3.6, 1.6).border(0.8 * k).border_color(PAL.chip),
-      part(4.7, 1.5, 1.8, 2.3, 0).bg(PAL.screenInk),
-      part(3.9, 3.5, 1.1, 1.1, 0.55).bg(PAL.chip),
-    ])];
-  });
+export function listeningEl(p, k, world, mod = () => "crew-office") {
+  return wakeMark(p, k, world, "listen", (g, x, y) => bubble(g, x, y, "", PAL.chip, PAL.chip, k), (box) => [
+    box(-4.5, -5, 9, 9).id(`listen-${p.id}-ear`).child(svg(`mods/${mod()}/icons/ear.svg`).size_full().text_color(PAL.screenInk))
+      .loop("opacity", { from: 0.45, to: 1, period: 700 }),
+  ]);
 }
 
 /** The thinking bubble: a cloud with two small puffs under it in place of a pointer, and three dots that come and go. */
