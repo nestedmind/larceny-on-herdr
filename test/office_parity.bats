@@ -241,7 +241,8 @@ use_fakes() {
 
 @test "tags above and below their people swapped (the rule reversed in the office's layout) are reported" {
   copy_mod
-  sed -i 's/up: !!d \&\& d.side === "n" }/up: !!d \&\& d.side === "s" }/' "$MOD/crew.js"
+  sed -i 's/up: (!!d \&\& d.side === "n")/up: (!!d \&\& d.side === "s")/' "$MOD/crew.js"
+  grep -q 'd.side === "s") ||' "$MOD/crew.js"
   run node "$TOOL/run.mjs" --mod "$MOD" --case two-repos-native
   [ "$status" -eq 1 ]
   [[ "$output" == *" y: office"* ]]

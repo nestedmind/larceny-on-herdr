@@ -536,8 +536,10 @@ export function floorLayer(world, k, mod = () => "crew-office") {
 
 // ---------- room labels and the wall screen (text, so plain elements) ----------
 
+const pillW = (text, size) => text.length * size * 0.62 + 12;
+
 const pill = (text, x, y, k, bg, ink, size, center) => {
-  const w = text.length * size * 0.62 + 12;
+  const w = pillW(text, size);
   return div().absolute().left(x * k - (center ? w / 2 : 0)).top(y * k).h(size + 5).px(6).rounded_full().bg(bg)
     .text_size(size).font_semibold().text_color(ink).whitespace_nowrap().child(text);
 };
@@ -547,10 +549,20 @@ export function agentsRunning(n) {
   return `${n} ${n === 1 ? "agent" : "agents"} running`;
 }
 
+const labelSize = (k) => Math.max(8, Math.min(11, 5 * k));
+
+/** A room's name at its top left corner (not a repo's chip or the leads' name): where its pill lies, in floor px. */
+export function roomNameBox(r, k) {
+  const at = { meet: [6, 20], kitchen: [6, 178], lounge: [8, 161.5], matt: [18, 172], pong: [6, 166], rest: [6, 166] };
+  const [dx, dy] = at[r.kind] || [6, 6];
+  const s = shiftOf(r, 0, 0);
+  const size = Math.max(7, labelSize(k) - 1);
+  return { x: (r.x0 + dx + s.dx) * k, y: (dy + s.dy) * k, w: pillW(r.label.toUpperCase(), size), h: size + 5, size };
+}
+
 export function labels(world, k, crewCount) {
   const out = [];
-  const size = Math.max(8, Math.min(11, 5 * k));
-  const at = { meet: [6, 20], kitchen: [6, 178], lounge: [8, 161.5], leads: [6, 16], matt: [18, 172], pong: [6, 166], rest: [6, 166] };
+  const size = labelSize(k);
   for (const r of world.rooms) {
     if (r.kind === "repo") { // the repo's chip sits under its pod, which is centred in the room
       out.push(pill(r.label, r.x + r.w / 2, 100 + shiftOf(r).dy, k, PAL.chip, PAL.chipInk, size, true));
@@ -562,9 +574,8 @@ export function labels(world, k, crewCount) {
       continue;
     }
     // Room names stay at the room's top left corner.
-    const [dx, dy] = at[r.kind] || [6, 6];
-    const s = shiftOf(r, 0, 0);
-    out.push(pill(r.label.toUpperCase(), r.x0 + dx + s.dx, dy + s.dy, k, PAL.label, PAL.labelInk, Math.max(7, size - 1)));
+    const box = roomNameBox(r, k);
+    out.push(pill(r.label.toUpperCase(), box.x / k, box.y / k, k, PAL.label, PAL.labelInk, box.size));
   }
   const p = wallScreen(world);
   // "4 agents running" is longer than the "4 on the crew" the screen was drawn for, so the text is sized to fit
@@ -690,8 +701,9 @@ function bubble(g, x, y, label, fill, ink, k) {
     .text_size(Math.max(5, 5 * k)).font_semibold().text_color(ink).child(label);
 }
 
-// A person at the top row of a pod gets their bubble or flag higher, clear of the name tag.
-const liftOf = (p, world) => (p.place === "desk" && world.desks.find((q) => q.key === p.desk)?.side === "n" ? 11 : 0);
+// A person whose name tag is above them (the top row of a pod or of the meeting table) gets their bubble or flag higher,
+// clear of it.
+const liftOf = (p) => (p.tag?.up ? 11 : 0);
 
 /**
  * The mark over someone whose reply is being read aloud: the question bubble's shape in its place, in `chip`, with

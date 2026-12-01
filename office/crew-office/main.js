@@ -12,7 +12,7 @@ import { terminals, panes, run, exec, appHome, notify, props, theme, settings, l
 import { OFFICE_PING_MS, confettiPieces, pingCall, newToasts, toastStep, toastDismiss, toastPhase, TOAST_SLIDE_MS, seededRand, rallyOf, standLook, MATT_SEAT_HOLD, mattSeatedAt, restAt, screensSeen, snapStay, LIGHTS_KEY, LIGHTS_SEEN_KEY, lightsFrom, lightsSignal, lightsValue, chimeSignal, chimeCall, chimePlayCall, cheerDone, PAD, TYPING_HOLD, aspectOf, doArgs, findNode as findNodeById, entryFor, floorKey, focusArrived, idleMinutesOf, mattTypingAt, newMemory, pickIdleMs, recoveryFor, chatGone, clampPanelW, crewOf, fullTerminalOverlay, termId, modNameOf, modScanCall, resolveModName, holdersAcquire, holdersRelease, panelWidthKey, PANEL_MIN, serialQueue, settingsCall, termHeld, fitScale, fullscreenPlan, restoreSteps, stageBg, layoutCrew, legsOf, prsCall, PRS_EVERY_MS, REPOS_EVERY_MS, lockCall, nextGoal, officePane, pathTo, pickWorkspace, posAt, repoNames, reposCall, crewCall, namesOf, reactDirCall, reactDirOf, stackTags, stageSize, startCall, startPlan, unlockCall, walkChain, WALK_SPEED, workspaceDir, mattOutOf, backCall, hiddenAt, mattOutStep } from "./crew.js";
 import { speakingSignal, stopSpeakingCall, listenCall, VOICE_PING_MS, voiceCall, voiceSignal } from "./voice.js";
 import { VoicesPopover } from "./voicespop.js";
-import { BLOCKED, PAL, SLOTS, ball, confettiEls, dogEls, figureBox, floorLayer, floorSvg, floorSvgName, glow, hitBox, labels, laptopEl, mover, nightLayers, personEls, placeLaptops, speakingEl, Layer } from "./draw.js";
+import { BLOCKED, PAL, SLOTS, ball, confettiEls, dogEls, figureBox, floorLayer, floorSvg, floorSvgName, glow, hitBox, labels, laptopEl, mover, nightLayers, personEls, placeLaptops, roomNameBox, speakingEl, wallScreen, Layer } from "./draw.js";
 import { imagePath } from "./photos.js";
 import * as fs from "fs/promises";
 import { Panel } from "./panel.js";
@@ -1246,6 +1246,7 @@ export default class CrewOffice extends View {
     // Name tags. Someone at rest has a tag where it clears the others (stacked, and kept on the floor);
     // someone walking has theirs just below them, carried by the same chain as the figure, so it stays
     // with them and never trails or jumps.
+    const meet = L.rooms.find((r) => r.kind === "meet");
     const sized = L.people.map((p) => {
       const a = p.agent;
       const where = a ? [a.repo, a.pr, a.round].some(Boolean) : false;
@@ -1254,12 +1255,17 @@ export default class CrewOffice extends View {
       const m = mo.get(p.id);
       const left = Math.min(Math.max(2, u(m.x) - w / 2), Math.max(2, u(L.W) - w - 2));
       const up = p.tag.up && !m.walking;
-      return { id: p.id, p, w, h, m, up, x: left, y: up ? u(m.y - 10) - h : u(m.y + 9) };
+      // An up tag at the meeting table has little room above it, and the room's name and wall screen beside it (see
+      // stackTags' bounds). It stays in the meeting room, unless the room is too narrow to show it clear of the others.
+      const bounds = up && p.place === "meeting" ? { top: u(2), left: u(meet.x) + 2, right: u(meet.x + meet.w) - w - 2, floor: { left: 2, right: u(L.W) - w - 2 } } : undefined;
+      return { id: p.id, p, w, h, m, up, bounds, x: left, y: up ? u(m.y - 10) - h : u(m.y + 9) };
     });
-    const tops = stackTags(sized.filter((s) => !s.m.walking));
+    const screen = wallScreen(L);
+    const tops = stackTags(sized.filter((s) => !s.m.walking), [roomNameBox(meet, k),
+      { x: u(screen.x), y: u(screen.y), w: u(screen.w), h: u(screen.h), soft: true }]);
     const tags = sized.map((s) => {
       // Where the tag's corner is from the person, in px.
-      const off = s.m.walking ? { x: -s.w / 2, y: u(9) } : { x: s.x - u(s.m.x), y: Math.max(u(2), tops.get(s.id)) - u(s.m.y) };
+      const off = s.m.walking ? { x: -s.w / 2, y: u(9) } : { x: tops.x.get(s.id) - u(s.m.x), y: Math.max(u(2), tops.get(s.id)) - u(s.m.y) };
       const slide = this.anim ? TAG_SLIDE : { duration: 1 };
       const body = s.p.id === "matt" && hiddenAt(s.p, s.m.rest && !s.m.walking) ? div() : s.p.agent ? this.tag(s.p, off.x, off.y, s.w, F, t, slide) : this.chip(s.p, off.x, off.y, slide);
       return mover("tm-" + s.id, s.m.from, s.m.chain, k, s.m.walking, body);
