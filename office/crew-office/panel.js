@@ -17,6 +17,8 @@ import { landText, listenCall, MIC_MAX_MS, micError, micFace, SEND_AFTER_MS, voi
 const FOLLOW_ROWS = 3;
 // How long after a new newest row the log asks to reveal it again (see chatLog).
 const FOLLOW_AGAIN_MS = 50;
+// How many agents' conversations are remembered for switching back (see Panel.keep).
+const KEPT_CHATS = 10;
 
 const WORDS = { working: "working", blocked: "needs you", done: "done", idle: "idle" };
 const STATE_WORDS = { working: "Working", blocked: "Needs you", done: "Done", idle: "Idle" };
@@ -58,6 +60,10 @@ export class Panel {
     this.countdown = null;
     this.fetching = false;
     this.fetchedKey = null;
+    this.loaded = false; // this chat's log has been read at least once (this visit or an earlier one)
+    // The conversations of the agents left, newest last, by address: { turns, pending, error, notSent, owner, agentR, ownerFor }.
+    // At most KEPT_CHATS; an agent's copy goes when its terminal ends.
+    this.kept = new Map();
     this.wantKey = null;
     this.seen = new Map();
     this.started = false;
@@ -105,19 +111,25 @@ export class Panel {
       this.holdSend(); // another chat: nothing is sent by itself, also not what is still being recorded
       this.menu = null;
       this.rightFor = null;
+      this.keep();
       this.address = a.address;
-      this.turns = [];
-      this.pending = [];
-      this.error = "";
+      // The copy of a chat seen before shows at once; fetchedKey stays null so a fresh one is read behind it.
+      const was = this.kept.get(a.address);
+      this.kept.delete(a.address);
+      this.turns = was ? was.turns : [];
+      this.pending = was ? was.pending : [];
+      this.error = was ? was.error : "";
+      this.notSent = was ? was.notSent : false;
+      this.loaded = !!was;
       this.fetchedKey = null;
-      this.logEnd = null;
+      this.logEnd = null; // scrolls to the end of the log shown
       this.hover = null;
       this.copied = null;
       this.codeHover = null;
       this.picks.clear();
-      this.owner = [];
-      this.agentR = [];
-      this.ownerFor = null;
+      this.owner = was ? was.owner : [];
+      this.agentR = was ? was.agentR : [];
+      this.ownerFor = was ? was.ownerFor : null;
     }
     this.agent = a;
     if (!this.inputs.has(a.address)) {
@@ -152,9 +164,21 @@ export class Panel {
     cx.notify();
   }
 
+  // Put the chat on screen away under its address, for when Matt comes back to it. Only the newest KEPT_CHATS stay.
+  keep() {
+    if (!this.address) return;
+    this.kept.delete(this.address);
+    if (this.loaded || this.turns.length || this.pending.length) {
+      this.kept.set(this.address, { turns: this.turns, pending: this.pending, error: this.error, notSent: this.notSent,
+        owner: this.owner, agentR: this.agentR, ownerFor: this.ownerFor });
+    }
+    while (this.kept.size > KEPT_CHATS) this.kept.delete(this.kept.keys().next().value);
+  }
+
   close(cx) {
     this.holdSend(); // nothing is sent with its panel out of sight
     this.stopMic(cx); // no microphone stays on with its panel out of sight
+    this.keep();
     this.menu = null;
     this.rightFor = null;
     this.address = null;
@@ -171,6 +195,8 @@ export class Panel {
     this.loadPhotos(cx);
     this.loadEmoji(cx);
     if (d.events.length) this.feed = pushFeed(this.feed, d.events, clock(new Date()));
+    // An ended terminal's copy goes.
+    for (const addr of [...this.kept.keys()]) if (!crew.some((c) => c.address === addr)) this.kept.delete(addr);
     if (!this.address) return;
     const a = crew.find((c) => c.address === this.address);
     // This runs inside a render, where notify throws, so the recording of an agent that left is stopped from a task.
@@ -180,7 +206,7 @@ export class Panel {
       mic.hold = true;
       cx.spawn(async (cx) => { if (this.mic === mic) this.stopMic(cx); });
     }
-    if (!a) { this.countdown = null; this.address = null; this.agent = null; return; }
+    if (!a) { this.countdown = null; this.kept.delete(this.address); this.address = null; this.agent = null; return; }
     this.agent = a;
     this.blocked = blockedCount(crew);
     const raw = terminals().find((t) => t.address === a.address);
@@ -232,9 +258,10 @@ export class Panel {
       let r = null;
       try { r = await exec(c.cmd, c.args, c.options); } catch (_) { /* keep the old log */ }
       this.fetching = false;
-      if (!r) { this.fetchedKey = key; return; }
+      if (!r) { this.fetchedKey = key; this.loaded = true; return; }
       if (this.address !== a.address) return;
       this.fetchedKey = key;
+      this.loaded = true;
       if (r.code === 0) {
         // The lines that carried the owner's reactions are not shown: the chips under the messages say it.
         const who = ownerName(this.person());
@@ -361,6 +388,7 @@ export class Panel {
     const list = dir && this.ownerFor !== a.address ? await readStore(fs, dir, a.rawName, "owner") : this.owner;
     const next = markTold(list, included);
     if (this.address === a.address) this.owner = next;
+    else if (this.kept.has(a.address)) Object.assign(this.kept.get(a.address), { owner: next, ownerFor: a.address });
     this.unsaved.set(a.rawName, { entries: next, address: a.address, blind: !dir && this.ownerFor !== a.address });
     await this.flushOwner();
     cx.notify();
@@ -391,9 +419,11 @@ export class Panel {
     // Only a "failed" call (loh refused, nothing was sent) puts the text back. A call that was cut
     // off may still deliver: keep the message in the log as unconfirmed and say so, so a second Send
     // does not send it twice.
+    // The chat this message belongs to: this panel while it is on screen, else its kept copy (a gone one takes the writes).
+    const own = () => (this.address === a.address ? this : this.kept.get(a.address) || { pending: [] });
     const unknown = () => {
       entry.unsure = true;
-      this.error = `Not sure ${a.name} got it: the send did not report back and may still go out. Check the log before sending again.`;
+      own().error = `Not sure ${a.name} got it: the send did not report back and may still go out. Check the log before sending again.`;
     };
     const began = Date.now();
     cx.spawn(async (cx) => {
@@ -407,9 +437,10 @@ export class Panel {
         // and the text goes back in the box. A rejection that came late may be a timeout with the
         // send still going out: treat that as unconfirmed (rejectOutcome).
         if (rejectOutcome(Date.now() - began) === "failed") {
-          this.pending = this.pending.filter((p) => p !== entry);
-          this.notSent = true;
-          this.error = `could not run loh: ${String(rejected.message || rejected || "").slice(0, 160)}`.trim();
+          const o = own();
+          o.pending = o.pending.filter((p) => p !== entry);
+          o.notSent = true;
+          o.error = `could not run loh: ${String(rejected.message || rejected || "").slice(0, 160)}`.trim();
           st.set_value(text);
         } else {
           unknown();
@@ -417,9 +448,10 @@ export class Panel {
       } else {
         const outcome = tellOutcome(r);
         if (outcome === "failed") {
-          this.pending = this.pending.filter((p) => p !== entry);
-          this.notSent = true;
-          this.error = tellError(r, a.name);
+          const o = own();
+          o.pending = o.pending.filter((p) => p !== entry);
+          o.notSent = true;
+          o.error = tellError(r, a.name);
           st.set_value(text);
         } else if (outcome === "unknown") {
           unknown();
@@ -949,7 +981,7 @@ export class Panel {
     }
     // The rows are direct children of the scroll area: scroll_to_item reveals a direct child
     // (gpui-kit.d.ts, ScrollHandle), so a wrapper would leave the newest one out of reach.
-    const empty = this.fetchedKey === null && !shown.length ? "Loading the conversation…" : `No messages with ${a.name} yet. Anything you send goes to their terminal.`;
+    const empty = !this.loaded && !shown.length ? "Loading the conversation…" : `No messages with ${a.name} yet. Anything you send goes to their terminal.`;
     return v_flex().id("panel-log").flex_1().min_h(0).gap(0).overflow_y_scroll().track_scroll(this.scroll)
       .children(rows.length ? [...rows, div().id("panel-log-end").flex_none().h(8)] : [div().px(12).text_size(12).text_color(t.muted).child(empty)]);
   }
