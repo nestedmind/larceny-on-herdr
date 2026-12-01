@@ -2525,6 +2525,24 @@ console.log(seen.join("|"));'
   [ "$output" = "listen-sheba sm-sheba-listening|speak-sheba sm-sheba-speaking|none sm-sheba|think-sheba sm-sheba-thinking|speak-sheba sm-sheba-speaking" ]
 }
 
+@test "a mark that changes while its agent walks keeps its mover, so it still walks with them, and takes the mark's name once they are at rest" {
+  run office_js "$lights_ping$voice_marks"'
+const movers = () => all(render().node).map(id).filter((i) => /^sm-sheba(-[a-z]+)?$/.test(i || "")).join(",");
+const walking = () => office.walks.get("sheba").legs.length > 0;
+for (let i = 0; i < 6; i++) { later(3000); render(); }
+terms()[1].status = "done"; terms()[1].labels.place = "lounge";
+answer.out = "chime on\nvoice on\nwake-word on\nlistening sheba\n"; await ping();
+render(); later(3000); render(); later(100); render();
+const out = [walking(), marked(), movers()];
+answer.out = "chime on\nvoice on\nwake-word on\nspeaking sheba\n"; await ping();
+out.push(walking(), marked(), movers());
+for (let i = 0; i < 60; i++) { later(3000); render(); timers.filter((t) => !t.cancelled).forEach((t) => { t.cancelled = true; t.fn({ notify() {} }); }); }
+out.push(walking(), marked(), movers());
+console.log(out.join(" "));'
+  [ "$status" -eq 0 ]
+  [ "$output" = "true listen-sheba sm-sheba true speak-sheba sm-sheba false speak-sheba sm-sheba-speaking" ]
+}
+
 @test "two agents can each have a mark, and a ping that fails takes them all down" {
   run office_js "$lights_ping$voice_marks"'
 answer.out = "chime on\nwake-word on\nlistening sucre\nthinking sheba\nthinking sucre\n"; await ping();

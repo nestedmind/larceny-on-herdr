@@ -1297,8 +1297,10 @@ export default class CrewOffice extends View {
       const kind = markOf(p.agent.rawName || p.agent.name, this.marks, this.speaking);
       const draw = MARK_ELS[kind];
       // The kind is in the mover's id: a mover that keeps its id while its mark changes kept the old mark's boxes drawn
-      // under the new one (the ear and the bars at once). A new id is a new element, with nothing of the old one.
-      return mover(`sm-${p.id}${kind ? "-" + kind : ""}`, m.from, m.chain, k, m.walking, (draw && draw(p, k, L, () => MOD)) || div());
+      // under the new one (the ear and the bars at once). A new id is a new element, with nothing of the old one. Only at
+      // rest: a mover that is new mid-walk misses its first frame and sits at the walk's end while the figure is still
+      // walking, so a walker's mover keeps its id, and the mark's own ids differ as before.
+      return mover(`sm-${p.id}${kind && !m.walking ? "-" + kind : ""}`, m.from, m.chain, k, m.walking, (draw && draw(p, k, L, () => MOD)) || div());
     });
 
     // Name tags. Someone at rest has a tag where it clears the others (stacked, and kept on the floor);
