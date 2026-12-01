@@ -49,13 +49,15 @@ start() {
   ! recording || fail busy
   # A recording that ended by itself and was never collected is dropped.
   rm -f "$dir/rec.wav" "$dir/rec.pid"
-  (
-    exec 7>"$dir/rec.lock"
-    flock -n 7
-    exec setsid timeout -k 2 "${LOH_LISTEN_MAX:-60}" \
-      pw-record --rate 16000 --channels 1 "$dir/rec.wav"
-  ) </dev/null >/dev/null 2>&1 3>&- 8>&- &
+  # The lock is taken here and handed down, so the recorder counts as running
+  # from the start, however slow a loaded machine is to get it going.
+  exec 7>"$dir/rec.lock"
+  flock -n 7 || fail busy
+  setsid timeout -k 2 "${LOH_LISTEN_MAX:-60}" \
+    pw-record --rate 16000 --channels 1 "$dir/rec.wav" \
+    </dev/null >/dev/null 2>&1 3>&- 8>&- &
   pid=$!
+  exec 7>&-
   printf '%s\n' "$pid" >"$dir/rec.pid"
   sleep "${LOH_LISTEN_GRACE:-0.3}"
   if ! recording; then

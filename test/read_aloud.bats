@@ -312,6 +312,36 @@ And this one?
   [ "$(spoken)" = "amy|Late answer." ]
 }
 
+@test "a reply that opens with indented code reaches loh speak with its indent" {
+  typed "how?"
+  reply $'\n\n    git push --force origin main\n\nDone.\n'
+  turn_over
+  [ "$(cat "$D/spoken.log")" = $'amy|    git push --force origin main\n\nDone.' ]
+}
+
+@test "looking for a late reply does not hold back another agent's notice" {
+  # amy's session stays open, so the lookup keeps trying; whip is blocked.
+  fake sleep <<'SH'
+"$REAL_SLEEP" 0.4
+echo looked-again >>"$D/order.log"
+SH
+  REAL_SLEEP="$(type -P sleep)"
+  export REAL_SLEEP
+  fake notify-send <<'SH'
+echo notified >>"$D/order.log"
+SH
+  jq -nc '{address:"t12",name:"whip",state:"live",labels:{crew:"demo"},
+    status:{app:"claude-code",state:"blocked",kind:"question",msg:"which?"}}' >"$D/get-t12.json"
+  typed "hello"
+  tool_call
+  status_events working done
+  jq -nc '{jsonrpc:"2.0",method:"event",params:{type:"status",terminal:"t12",
+    data:{status:{state:"blocked"}}}}' >>"$D/events.jsonl"
+  watch_once
+  [ "$(grep -c looked-again "$D/order.log")" -eq 5 ]
+  [ "$(head -n 1 "$D/order.log")" = notified ]
+}
+
 @test "a loh speak that fails does not end the watch" {
   echo 'exit 1' >"$PLUGIN_TREE/lib/loh/speak.sh"
   typed "hello"

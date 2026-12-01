@@ -132,6 +132,24 @@ SH
   grep -qx 'end|Run this: Then: - first     more about first - second' "$D/play.log"
 }
 
+@test "indented code at the very start is not read" {
+  loh_v speak amy $'    git push --force origin main\n\nDone.'
+  all_done 1
+  grep -qx 'end|Done\.' "$D/play.log"
+}
+
+@test "indented code straight after a heading is not read, and the heading is" {
+  loh_v speak amy $'## Steps\n    make all\nDone.'
+  all_done 1
+  grep -qx 'end|Steps Done\.' "$D/play.log"
+}
+
+@test "indented code straight after a closing fence is not read" {
+  loh_v speak amy $'Run:\n```\nls\n```\n    make all\nDone.'
+  all_done 1
+  grep -qx 'end|Run: Done\.' "$D/play.log"
+}
+
 @test "inline code is not read, across lines and with double backticks" {
   loh_v speak amy $'Run `loh up` now, or ``a ` b`` or `two\nlines` here.'
   all_done 1

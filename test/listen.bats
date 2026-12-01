@@ -75,6 +75,25 @@ no_audio() { [ -z "$(find "$WS/.loh" -name '*.wav')" ]; }
   [ "$stderr" = not-listening ]
 }
 
+@test "a recorder that is slow to get going on a loaded machine is not called no-mic" {
+  # The recorder's lock is taken later than the grace period.
+  local real
+  real="$(type -P flock)"
+  drop_fake flock
+  fake flock <<SH
+[[ "\$*" != "-n 7" ]] || sleep 0.8
+exec "$real" "\$@"
+SH
+  run --separate-stderr loh_v listen start
+  [ "$status" -eq 0 ]
+  [ -z "$stderr" ]
+  sleep 1
+  recording
+  echo hi >"$D/transcript"
+  run loh_v listen stop
+  [ "$output" = hi ]
+}
+
 @test "listen stop with nothing recording says not-listening" {
   run --separate-stderr loh_v listen stop
   [ "$status" -ne 0 ]

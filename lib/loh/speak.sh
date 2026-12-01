@@ -25,7 +25,8 @@ usage() {
 # readable: stdin without fenced and indented code blocks and inline code.
 # A fence is a line of three or more ` or ~ (it may be indented or quoted) and
 # ends at a line of at least as many of the same, or with the text. An indented
-# code block is a 4-space or tab line after a blank line, outside a list.
+# code block is a 4-space or tab line at the start of the text, or after a blank
+# line, a heading or a fence, outside a list.
 readable() {
   awk '
     function strip_inline(s,    out, n, run, rest, off, found) {
@@ -69,6 +70,7 @@ readable() {
       }
       para = ""
     }
+    BEGIN { blank = 1 } # as if a blank line came before the text
     {
       sub(/\r$/, "")
       bare = $0
@@ -77,7 +79,7 @@ readable() {
         if (index(bare, fence) == 1) {
           tail = bare
           while (substr(tail, 1, 1) == substr(fence, 1, 1)) tail = substr(tail, 2)
-          if (tail ~ /^[ \t]*$/) fence = ""
+          if (tail ~ /^[ \t]*$/) { fence = ""; blank = 1 }
         }
         next
       }
@@ -92,6 +94,8 @@ readable() {
       indented = ($0 ~ /^(    |\t)/)
       if (indented && (blank || block) && !list) { block = 1; blank = 0; next }
       block = 0; blank = 0
+      # A heading is a paragraph of its own.
+      if ($0 ~ /^ ? ? ?#+([ \t]|$)/) { flush(); para = $0; flush(); list = 0; blank = 1; next }
       if ($0 ~ /^[ \t]*([-*+]|[0-9]+[.)])[ \t]/) list = 1
       else if ($0 !~ /^[ \t]/) list = 0
       para = (para == "" ? $0 : para "\n" $0)

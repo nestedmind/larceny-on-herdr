@@ -29,7 +29,9 @@
 # new turn); each reply is read once, and only while it is recent
 # (LOH_REPLY_FRESH seconds, default 120). A final message not yet written when
 # the event arrives is looked for again, LOH_TURN_TRIES times (default 6), half a
-# second apart. It does not depend on the chime or on an open office.
+# second apart. Each lookup runs in the background, so it never holds back a
+# notice; .loh/speak/said-<key> holds the id of the last final message looked at
+# for a terminal. It does not depend on the chime or on an open office.
 #
 # Notifier: notify-send, else osascript, else a line on stdout. Text is always
 # passed as arguments, never spliced into a script. Never needs root.
@@ -124,8 +126,7 @@ capitalise() {
 }
 
 # State per terminal lives in variables B_<key> (1 while a block has been
-# announced), N_<key> (last note seen), T_<key> (last turn state seen) and
-# S_<key> (id of the last final message looked at), key = address with non-alphanumerics
+# announced), N_<key> (last note seen) and T_<key> (last turn state seen), key = address with non-alphanumerics
 # replaced by "_".
 key_of() { printf '%s' "${1//[^A-Za-z0-9]/_}"; }
 
@@ -135,15 +136,20 @@ forget() {
   printf -v "B_$k" '%s' ""
   printf -v "N_$k" '%s' ""
   printf -v "T_$k" '%s' ""
-  printf -v "S_$k" '%s' ""
 }
 
 # read_aloud <name> <key>: read the final message of <name>'s last turn, if Read
-# aloud is on and the turn was Matt's. Nothing here may end the watch.
+# aloud is on and the turn was Matt's. It runs in the background, one at a time
+# for a terminal (fd 6, which `loh speak` must not inherit: its player lives on).
 read_aloud() {
-  local name="$1" sv="S_$2" info="" try=0 tries="${LOH_TURN_TRIES:-6}" id text
+  local name="$1" said="$open_root/.loh/speak/said-$2" info="" try=0 tries="${LOH_TURN_TRIES:-6}" id text seen=""
   [[ -n "$open_root" && "$name" =~ ^[a-z0-9][a-z0-9._-]*$ ]] || return 0
   [[ "$(voice_setting "$open_root")" == on ]] || return 0
+  mkdir -p "$open_root/.loh/speak" || return 0
+  if command -v flock >/dev/null 2>&1; then
+    exec 6>>"$said.lock"
+    flock 6
+  fi
   while :; do
     info="$(LOH_WORKSPACE="$open_root" "$LOH_ROOT/bin/loh" transcript --turn "$name" 2>/dev/null)" || return 0
     # "open": the session goes on past the last final message, so the one that
@@ -154,12 +160,13 @@ read_aloud() {
     sleep 0.5
   done
   id="$(jq -r '.id // ""' <<<"$info" 2>/dev/null)" || return 0
-  [[ -n "$id" && "$id" != "${!sv:-}" ]] || return 0
-  printf -v "$sv" '%s' "$id"
+  [[ ! -f "$said" ]] || read -r seen <"$said" || true
+  [[ -n "$id" && "$id" != "$seen" ]] || return 0
+  printf '%s\n' "$id" >"$said"
   text="$(jq -r --argjson fresh "${LOH_REPLY_FRESH:-120}" \
     'select(.matt == true and .age <= $fresh) | .text' <<<"$info" 2>/dev/null)" || return 0
   [[ -n "$text" ]] || return 0
-  LOH_WORKSPACE="$open_root" "$LOH_ROOT/bin/loh" speak "$name" "$text" >/dev/null ||
+  LOH_WORKSPACE="$open_root" "$LOH_ROOT/bin/loh" speak "$name" "$text" >/dev/null 6>&- ||
     echo "loh: could not read ${name}'s reply aloud" >&2
 }
 
@@ -174,7 +181,7 @@ turn_state() {
   printf -v "$tv" '%s' "$2"
   [[ "$2" == "done" || "$2" == "idle" ]] || return 0
   [[ "$prev" != "done" && "$prev" != "idle" ]] || return 0
-  read_aloud "$CHECKED_NAME" "$k"
+  read_aloud "$CHECKED_NAME" "$k" </dev/null &
 }
 
 # check <address> <mode>: read the terminal and notify as needed. Mode "snap"
@@ -287,6 +294,7 @@ while :; do
     handle "$line"
   done < <(hc_json events --label "crew=$crew" || true)
   if ((restarts >= 0 && n >= restarts)); then
+    wait # for lookups still running
     exit 0
   fi
   n=$((n + 1))

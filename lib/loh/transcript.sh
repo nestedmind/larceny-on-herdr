@@ -143,6 +143,8 @@ if [[ -n "$turn" ]]; then
   tail -c "$bytes" "$file" | jq -cnR --argjson cut "$cut" '
     def textof: if type == "string" then . elif type == "array" then ([.[] | select(.type == "text") | .text] | join("\n")) else "" end;
     def clean: gsub("(?s)<system-reminder>.*?</system-reminder>"; "") | gsub("^\\s+|\\s+$"; "");
+    # A reply keeps the indent of its first line: it may be code, which `loh speak` skips.
+    def reply: gsub("(?s)<system-reminder>.*?</system-reminder>"; "") | sub("^(\\s*\\n)+"; "") | sub("\\s+$"; "");
     def new_turn: .matt = false | .over = false | .answered = false;
     reduce (inputs | fromjson? | select(type == "object" and (.isSidechain | not))) as $l
       ({matt: false, over: false, answered: false, seen: $cut, ans: null, open: false};
@@ -174,7 +176,7 @@ if [[ -n "$turn" ]]; then
        elif $l.type == "assistant" then
          (if .over then new_turn else . end)
          | $l.message as $m
-         | ($m.content | textof | clean) as $t
+         | ($m.content | textof | reply) as $t
          | if (($m.stop_reason // "") | IN("end_turn", "stop_sequence", "max_tokens"))
               and ($l.isApiErrorMessage | not) and $t != "" then
              (if .answered and .ans.mid == $m.id then .ans.text += "\n" + $t
