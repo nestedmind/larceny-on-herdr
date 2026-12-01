@@ -245,11 +245,11 @@ lights_file() { echo "$WS/.loh/office-lights"; }
   cp "$REPO_ROOT/lib/loh/office-ping.sh" "$PLUGIN_TREE/lib/loh/office-ping.sh"
   run "$LOH" office-ping
   [ "$status" -eq 0 ]
-  [ "$output" = "chime on" ]
+  [ "$output" = $'chime on\nvoice off' ]
   "$LOH" office lights off
   read -r _ t <"$(lights_file)"
   run "$LOH" office-ping
-  [ "$output" = $'lights off '"$t"$'\nchime on' ]
+  [ "$output" = $'lights off '"$t"$'\nchime on\nvoice off' ]
 }
 
 @test "office lights stamps stay increasing when the clock gives only seconds or goes back" {

@@ -50,4 +50,9 @@ fi
 # The chime setting, as "chime <on|off>": the office's Chime button shows it, so a
 # change made with `loh chime` in a terminal shows within one ping.
 printf 'chime %s\n' "$(chime_setting "$root")"
+# The Read aloud switch, as "voice <on|off>", and, only while a voice plays,
+# "speaking <name>" (the office draws the speaking mark and the Stop line).
+printf 'voice %s\n' "$(voice_setting "$root")"
+speaking="$(speaking_name "$root")"
+[[ -z "$speaking" ]] || printf 'speaking %s\n' "$speaking"
 exit 0

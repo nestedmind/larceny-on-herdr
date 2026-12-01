@@ -1,0 +1,209 @@
+#!/usr/bin/env bats
+# `loh speak <name> <text>` and `loh speak stop`: piper makes the voice, pw-play
+# plays it, one at a time from a queue.
+
+bats_require_minimum_version 1.5.0
+load test_helper
+load voice_helper
+
+setup() { voice_setup speak.sh; }
+teardown() { voice_teardown; }
+
+plays() { [ "$(grep -c "^$1|" "$D/play.log")" -ge "$2" ]; }
+idle() { flock -n "$WS/.loh/speak/worker.lock" true; }
+# all_done <n>: n voices have finished and the player has stopped.
+all_done() { wait_for 10 plays end "$1" && wait_for 5 idle; }
+release() { local f="${D:?}/hold"; rm -f "$f"; }
+
+@test "speak returns at once and plays the text in that agent's voice" {
+  : >"$D/hold"
+  run --separate-stderr loh_v speak amy "Hello Matt."
+  [ "$status" -eq 0 ]
+  [ -z "$output" ]
+  wait_for 5 plays start 1
+  release
+  all_done 1
+  [ "$(cat "$D/piper.log")" = en_GB-jenny_dioco-medium.onnx ]
+  grep -q '^end|Hello Matt\.$' "$D/play.log"
+}
+
+@test "each confirmed default voice is used, whatever the case of the name" {
+  local n
+  for n in Opemipo amy sara sheba maya scofield yoda sucre mahone whip; do
+    loh_v speak "$n" hi
+  done
+  all_done 10
+  diff "$D/piper.log" <(printf '%s-medium.onnx\n' en_US-amy en_GB-jenny_dioco en_US-lessac en_US-kristin \
+    en_GB-cori en_US-ryan en_GB-alan en_US-joe en_US-john en_GB-northern_english_male)
+}
+
+@test "a name with no line and no default gets the first male voice" {
+  loh_v speak bea hi
+  all_done 1
+  [ "$(cat "$D/piper.log")" = en_US-ryan-medium.onnx ]
+}
+
+@test "a line in .loh/voices wins over the default" {
+  printf 'amy he en_US-joe-medium\n' >"$WS/.loh/voices"
+  loh_v speak amy hi
+  all_done 1
+  [ "$(cat "$D/piper.log")" = en_US-joe-medium.onnx ]
+}
+
+@test ".loh/speaking holds the name while the voice plays and is gone after" {
+  loh_v speak sara hi
+  all_done 1
+  grep -qx 'start|hi|sara' "$D/play.log"
+  [ ! -s "$WS/.loh/speaking" ]
+}
+
+@test "only one voice plays at a time, in arrival order" {
+  : >"$D/hold"
+  loh_v speak amy one
+  loh_v speak sara two
+  loh_v speak whip three
+  wait_for 5 plays start 1
+  sleep 0.4
+  [ "$(grep -c '^start|' "$D/play.log")" -eq 1 ]
+  release
+  all_done 3
+  diff <(cut -d'|' -f1,2 "$D/play.log") <(printf '%s\n' 'start|one' 'end|one' 'start|two' 'end|two' 'start|three' 'end|three')
+}
+
+@test "speak stop stops the current voice and empties the queue" {
+  : >"$D/hold"
+  loh_v speak amy one
+  loh_v speak sara two
+  wait_for 5 plays start 1
+  run --separate-stderr loh_v speak stop
+  [ "$status" -eq 0 ]
+  [ -z "$output$stderr" ]
+  idle
+  [ ! -s "$WS/.loh/speaking" ]
+  [ -z "$(ls "$WS/.loh/speak/queue")" ]
+  release
+  sleep 0.4
+  [ "$(cat "$D/play.log")" = 'start|one|amy' ]
+}
+
+@test "speak works again after speak stop" {
+  : >"$D/hold"
+  loh_v speak amy one
+  wait_for 5 plays start 1
+  loh_v speak stop
+  release
+  loh_v speak amy again
+  wait_for 5 grep -q '^end|again$' "$D/play.log"
+}
+
+@test "speak stop with nothing playing succeeds" {
+  run loh_v speak stop
+  [ "$status" -eq 0 ]
+}
+
+@test "a voice that fails does not stop the queue" {
+  fake piper <<'SH'
+text="$(cat)"
+[[ "$text" != bad ]] || exit 1
+while [[ "$1" != -f ]]; do shift; done
+printf '%s' "$text" >"$2"
+SH
+  loh_v speak amy bad
+  loh_v speak amy good
+  all_done 1
+  [ "$(cut -d'|' -f1,2 "$D/play.log")" = $'start|good\nend|good' ]
+}
+
+@test "fenced code blocks are not read" {
+  loh_v speak amy $'Before.\n```bash\nrm -rf build\n```\nBetween.\n  ~~~~\ntilde code\n```\nstill code\n  ~~~~\nAfter.'
+  all_done 1
+  grep -qx 'end|Before. Between. After.' "$D/play.log"
+}
+
+@test "an unclosed fence hides everything after it" {
+  loh_v speak amy $'Before.\n```\nsecret code'
+  all_done 1
+  grep -qx 'end|Before.' "$D/play.log"
+}
+
+@test "indented code blocks are not read, but indented list lines are" {
+  loh_v speak amy $'Run this:\n\n    make all\n    make test\n\nThen:\n\n- first\n\n    more about first\n- second'
+  all_done 1
+  grep -qx 'end|Run this: Then: - first     more about first - second' "$D/play.log"
+}
+
+@test "indented code at the very start is not read" {
+  loh_v speak amy $'    git push --force origin main\n\nDone.'
+  all_done 1
+  grep -qx 'end|Done\.' "$D/play.log"
+}
+
+@test "indented code straight after a heading is not read, and the heading is" {
+  loh_v speak amy $'## Steps\n    make all\nDone.'
+  all_done 1
+  grep -qx 'end|Steps Done\.' "$D/play.log"
+}
+
+@test "indented code straight after a closing fence is not read" {
+  loh_v speak amy $'Run:\n```\nls\n```\n    make all\nDone.'
+  all_done 1
+  grep -qx 'end|Run: Done\.' "$D/play.log"
+}
+
+@test "inline code is not read, across lines and with double backticks" {
+  loh_v speak amy $'Run `loh up` now, or ``a ` b`` or `two\nlines` here.'
+  all_done 1
+  grep -qx 'end|Run  now, or  or  here\.' "$D/play.log"
+}
+
+@test "a lone backtick is not code" {
+  loh_v speak amy 'A ` stays.'
+  all_done 1
+  grep -qx 'end|A ` stays\.' "$D/play.log"
+}
+
+@test "links are read by their text, and bold and heading marks are dropped" {
+  loh_v speak amy $'## Result\n**Done**: see [the pull request](https://example.com/pull/1).'
+  all_done 1
+  grep -qx 'end|Result Done: see the pull request\.' "$D/play.log"
+}
+
+@test "a reply that is only code queues nothing" {
+  run loh_v speak amy $'```\nls\n```'
+  [ "$status" -eq 0 ]
+  run loh_v speak amy '`ls`'
+  [ "$status" -eq 0 ]
+  sleep 0.3
+  [ ! -e "$D/piper.log" ]
+}
+
+@test "text that starts with a dash is text" {
+  loh_v speak amy -n hello
+  all_done 1
+  grep -qx 'end|-n hello' "$D/play.log"
+}
+
+@test "speak without piper, pw-play or the voice model fails and says which" {
+  drop_fake piper
+  run --separate-stderr loh_v speak amy hi
+  [ "$status" -eq 1 ]
+  [[ "$stderr" == *"required command not found: piper"* ]]
+  fake piper <<<'true'
+  drop_fake pw-play
+  run --separate-stderr loh_v speak amy hi
+  [[ "$stderr" == *"required command not found: pw-play"* ]]
+  fake pw-play <<<'true'
+  LOH_VOICES_DIR="$BATS_TEST_TMPDIR/empty" run --separate-stderr loh_v speak amy hi
+  [ "$status" -eq 1 ]
+  [[ "$stderr" == *"voice model not found"* ]]
+}
+
+@test "speak with too few arguments or a bad name prints usage or refuses, exit 2" {
+  run --separate-stderr loh_v speak
+  [ "$status" -eq 2 ]
+  [[ "$stderr" == *"Usage: loh speak <name> <text...> | loh speak stop"* ]]
+  run --separate-stderr loh_v speak amy
+  [ "$status" -eq 2 ]
+  run --separate-stderr loh_v speak '../x' hi
+  [ "$status" -eq 2 ]
+}

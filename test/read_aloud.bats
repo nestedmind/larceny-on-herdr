@@ -1,0 +1,352 @@
+#!/usr/bin/env bats
+# `loh watch` reading replies aloud: while `loh voice` is on, an agent's final
+# message of a turn is spoken when that turn answered Matt. The session lines
+# below are shaped like Claude Code's own (origin.kind, queued_command
+# attachments, stop_reason, turn_duration).
+
+bats_require_minimum_version 1.5.0
+load test_helper
+load voice_helper
+
+setup() {
+  voice_setup watch.sh transcript.sh voice.sh
+  # `loh speak` is a recorder here; speak.bats covers the real one.
+  cat >"$PLUGIN_TREE/lib/loh/speak.sh" <<'SH'
+printf '%s|%s\n' "$1" "$2" >>"$D/spoken.log"
+SH
+  # hc: `events` replays $D/events.jsonl; `get <x>` answers $D/get-<x>.json.
+  fake hc <<'SH'
+case "$1" in
+  events) cat "$D/events.jsonl" ;;
+  get) cat "$D/get-$2.json" ;;
+esac
+SH
+  fake notify-send <<<'true'
+  # A pause in loh: runs $D/on-sleep once, as time passing would.
+  fake sleep <<'SH'
+[[ ! -f "$D/on-sleep" ]] || { bash "$D/on-sleep"; rm -f "$D/on-sleep"; }
+SH
+  export LOH_WATCH_RESTARTS=0 LOH_CLAUDE_PROJECTS="$BATS_TEST_TMPDIR/projects"
+  SESSION="$LOH_CLAUDE_PROJECTS/-work-amy/s1.jsonl"
+  mkdir -p "$(dirname "$SESSION")"
+  echo '{"type":"agent-setting","agentSetting":"larceny:amy"}' >"$SESSION"
+  : >"$D/events.jsonl"
+  agent_is done
+  echo on >"$WS/.loh/voice"
+  N=0
+}
+
+# agent_is <state>: what `hc get` says about amy, by address and by name.
+agent_is() {
+  jq -nc --arg s "$1" '{address:"t11",name:"amy",state:"live",cwd:"/work/amy",
+    argv:["claude","--agent","larceny:amy"],labels:{crew:"demo"},
+    status:{app:"claude-code",state:$s}}' >"$D/get-t11.json"
+  cp "$D/get-t11.json" "$D/get-amy.json"
+}
+
+# status_events <state>...: status events for amy, in order.
+status_events() {
+  local s
+  for s in "$@"; do
+    jq -nc --arg s "$s" '{jsonrpc:"2.0",method:"event",params:{type:"status",terminal:"t11",
+      data:{status:{app:"claude-code",state:$s}}}}'
+  done >>"$D/events.jsonl"
+}
+
+# line <jq program>: append one session line. $ts is now, $id is new.
+line() {
+  N=$((N + 1))
+  jq -nc --arg id "u$N" --arg ts "${TS:-$(date -u +%Y-%m-%dT%H:%M:%S.000Z)}" "${@:2}" \
+    "($1) + {uuid:\$id, timestamp:\$ts}" >>"$SESSION"
+}
+typed() { line '{type:"user",origin:{kind:"human"},message:{role:"user",content:$t}}' --arg t "$1"; }
+from_agent() { typed "<pasted_content id=\"a1\">
+<hc from=\"t74 scofield\">$1</hc>
+</pasted_content id=\"a1\">"; }
+discord() { line '{type:"user",isMeta:true,origin:{kind:"channel"},message:{role:"user",
+  content:("<channel source=\"plugin:discord:discord\" user=\"matt\">\n" + $t + "\n</channel>")}}' --arg t "$1"; }
+queued() { line '{type:"attachment",attachment:{type:"queued_command",origin:{kind:$k},prompt:$t}}' \
+  --arg k "$1" --arg t "$2"; }
+notification() { line '{type:"user",origin:{kind:"task-notification"},message:{role:"user",
+  content:"<task-notification>\n<task-id>x</task-id>\n</task-notification>"}}'; }
+meta() { line '{type:"user",isMeta:true,message:{role:"user",content:$t}}
+  + (if $k == "" then {} else {origin:{kind:$k}} end)' --arg t "$1" --arg k "${2:-}"; }
+# say <message id> <stop_reason> <text>
+say() { line '{type:"assistant",message:{id:$m,role:"assistant",stop_reason:$r,content:[{type:"text",text:$t}]}}' \
+  --arg m "$1" --arg r "$2" --arg t "$3"; }
+reply() { say "m$N" end_turn "$1"; }
+tool_call() {
+  line '{type:"assistant",message:{id:"mt",role:"assistant",stop_reason:"tool_use",content:[{type:"tool_use",id:"x",name:"Bash",input:{}}]}}'
+  line '{type:"user",message:{role:"user",content:[{type:"tool_result",tool_use_id:"x",content:"ok"}]}}'
+}
+turn_end() { line '{type:"system",subtype:"turn_duration"}'; }
+
+watch_once() {
+  run --separate-stderr env PATH="$BIN" "$LOH" watch demo
+  [ "$status" -eq 0 ]
+}
+spoken() { cat "$D/spoken.log" 2>/dev/null; }
+turn_over() { status_events working done; watch_once; }
+
+@test "a reply to Matt is read in that agent's voice: only the final message of the turn" {
+  typed "Amy, is the PR fine?"
+  say m1 tool_use "Let me look."
+  tool_call
+  say m2 end_turn "Yes, it is fine."
+  turn_end
+  turn_over
+  [ "$(spoken)" = "amy|Yes, it is fine." ]
+}
+
+@test "a reply to another agent is not read" {
+  from_agent "PR 3 ready for review"
+  reply "Approved."
+  turn_end
+  turn_over
+  [ -z "$(spoken)" ]
+}
+
+@test "a reply to Matt on Discord is read" {
+  discord "how is it going?"
+  reply "Going well."
+  turn_over
+  [ "$(spoken)" = "amy|Going well." ]
+}
+
+@test "a message Matt sends while the agent works on another's makes the reply his" {
+  from_agent "PR 3 ready"
+  tool_call
+  queued human "and tell me when it is done"
+  reply "It is done."
+  turn_over
+  [ "$(spoken)" = "amy|It is done." ]
+}
+
+@test "an agent's message that arrives during Matt's turn does not take the reply from him" {
+  typed "check the tests"
+  tool_call
+  queued human '<hc from="t9 whip">PR ready</hc>'
+  reply "Tests pass."
+  turn_over
+  [ "$(spoken)" = "amy|Tests pass." ]
+}
+
+@test "the turn after Matt's, started by a background task, is not read" {
+  typed "run it in the background"
+  reply "Started."
+  turn_end
+  notification
+  reply "The task finished."
+  turn_end
+  turn_over
+  [ -z "$(spoken)" ]
+}
+
+@test "turns started by herdr, a peer session or an automatic resume are not read" {
+  local kind
+  for kind in peer auto-continuation; do
+    typed "hello"
+    reply "Hi."
+    turn_end
+    meta "carry on" "$kind"
+    reply "Carried on."
+    turn_end
+  done
+  typed '<hc>child t3 finished</hc>'
+  reply "Noted."
+  turn_end
+  turn_over
+  [ -z "$(spoken)" ]
+}
+
+@test "without turn_duration lines, the next turn is still told apart" {
+  typed "hello"
+  reply "Hi."
+  from_agent "status?"
+  reply "All fine."
+  turn_over
+  [ -z "$(spoken)" ]
+}
+
+@test "a turn the harness starts on its own after Matt's turn is not read" {
+  typed "hello"
+  reply "Hi."
+  turn_end
+  meta "Check the file"
+  reply "Checked."
+  turn_over
+  [ -z "$(spoken)" ]
+}
+
+@test "hook feedback inside Matt's turn keeps the reply his" {
+  typed "fix it"
+  say m1 end_turn "Fixed."
+  meta "Stop hook feedback: run the tests"
+  tool_call
+  say m2 end_turn "Fixed, and the tests pass."
+  turn_over
+  [ "$(spoken)" = "amy|Fixed, and the tests pass." ]
+}
+
+@test "an interrupted turn of Matt's does not pass to the next one" {
+  typed "do a thing"
+  tool_call
+  line '{type:"user",message:{role:"user",content:[{type:"text",text:"[Request interrupted by user]"}]}}'
+  from_agent "ping"
+  reply "pong"
+  turn_over
+  [ -z "$(spoken)" ]
+}
+
+@test "the launch prompt is not a message from Matt" {
+  typed '<pasted_content id="b2">
+You are the reviewer.
+</pasted_content id="b2">'
+  reply "Ready."
+  turn_over
+  [ -z "$(spoken)" ]
+}
+
+@test "text Matt pastes later is his" {
+  from_agent "start"
+  reply "ok"
+  turn_end
+  typed '<pasted_content id="b3">
+What does this log mean?
+</pasted_content id="b3">'
+  reply "It is harmless."
+  turn_over
+  [ "$(spoken)" = "amy|It is harmless." ]
+}
+
+@test "only the end of a long session is parsed, and a paste there is not taken for the launch prompt" {
+  from_agent "start"
+  reply "$(printf 'x%.0s' $(seq 1 3000))"
+  turn_end
+  typed '<pasted_content id="b4">
+And this one?
+</pasted_content id="b4">'
+  reply "Fine too."
+  LOH_TURN_BYTES=1500 turn_over
+  [ "$(spoken)" = "amy|Fine too." ]
+}
+
+@test "a final message in two text blocks is read whole" {
+  typed "hello"
+  say m9 end_turn "One."
+  say m9 end_turn "Two."
+  turn_over
+  [ "$(cat "$D/spoken.log")" = $'amy|One.\nTwo.' ]
+}
+
+@test "nothing is read while loh voice is off" {
+  echo off >"$WS/.loh/voice"
+  typed "hello"
+  reply "Hi."
+  turn_over
+  [ -z "$(spoken)" ]
+}
+
+@test "done turning into idle, when Matt looks, reads the reply once" {
+  typed "hello"
+  reply "Hi."
+  status_events working done idle idle
+  watch_once
+  [ "$(spoken)" = "amy|Hi." ]
+}
+
+@test "a reply already read is not read again by a turn that wrote nothing new" {
+  typed "hello"
+  reply "Hi."
+  status_events working done working done
+  watch_once
+  [ "$(spoken)" = "amy|Hi." ]
+}
+
+@test "a turn that ends is read even when the next one has already started" {
+  typed "hello"
+  reply "Hi."
+  agent_is working
+  turn_over
+  [ "$(spoken)" = "amy|Hi." ]
+}
+
+@test "an old reply is not read" {
+  TS=2026-01-01T00:00:00.000Z
+  typed "hello"
+  reply "Hi."
+  turn_over
+  [ -z "$(spoken)" ]
+}
+
+@test "what was already finished when the watch started is not read" {
+  typed "hello"
+  reply "Hi."
+  jq -nc '{terminals:[{address:"t11",name:"amy"}]}' >"$D/events.jsonl"
+  status_events idle
+  watch_once
+  [ -z "$(spoken)" ]
+}
+
+@test "only a turn end reads: not a label change, a block or a working state" {
+  typed "hello"
+  reply "Hi."
+  echo '{"jsonrpc":"2.0","method":"event","params":{"type":"labels","terminal":"t11","data":{"labels":{}}}}' >"$D/events.jsonl"
+  status_events working blocked working
+  watch_once
+  [ -z "$(spoken)" ]
+}
+
+@test "a reply that is not yet in the session file when the turn ends is waited for" {
+  from_agent "earlier"
+  reply "Earlier answer."
+  turn_end
+  typed "hello"
+  tool_call
+  N=90
+  local late="$BATS_TEST_TMPDIR/late.jsonl" real="$SESSION"
+  SESSION="$late" reply "Late answer."
+  SESSION="$real"
+  printf 'cat %q >>%q\n' "$late" "$real" >"$D/on-sleep"
+  turn_over
+  [ "$(spoken)" = "amy|Late answer." ]
+}
+
+@test "a reply that opens with indented code reaches loh speak with its indent" {
+  typed "how?"
+  reply $'\n\n    git push --force origin main\n\nDone.\n'
+  turn_over
+  [ "$(cat "$D/spoken.log")" = $'amy|    git push --force origin main\n\nDone.' ]
+}
+
+@test "looking for a late reply does not hold back another agent's notice" {
+  # amy's session stays open, so the lookup keeps trying; whip is blocked.
+  fake sleep <<'SH'
+"$REAL_SLEEP" 0.4
+echo looked-again >>"$D/order.log"
+SH
+  REAL_SLEEP="$(type -P sleep)"
+  export REAL_SLEEP
+  fake notify-send <<'SH'
+echo notified >>"$D/order.log"
+SH
+  jq -nc '{address:"t12",name:"whip",state:"live",labels:{crew:"demo"},
+    status:{app:"claude-code",state:"blocked",kind:"question",msg:"which?"}}' >"$D/get-t12.json"
+  typed "hello"
+  tool_call
+  status_events working done
+  jq -nc '{jsonrpc:"2.0",method:"event",params:{type:"status",terminal:"t12",
+    data:{status:{state:"blocked"}}}}' >>"$D/events.jsonl"
+  watch_once
+  [ "$(grep -c looked-again "$D/order.log")" -eq 5 ]
+  [ "$(head -n 1 "$D/order.log")" = notified ]
+}
+
+@test "a loh speak that fails does not end the watch" {
+  echo 'exit 1' >"$PLUGIN_TREE/lib/loh/speak.sh"
+  typed "hello"
+  reply "Hi."
+  status_events working done
+  jq -nc '{jsonrpc:"2.0",method:"event",params:{type:"status",terminal:"t11",data:{status:{state:"blocked"}}}}' >>"$D/events.jsonl"
+  watch_once
+}

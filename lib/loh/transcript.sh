@@ -1,4 +1,10 @@
 # shellcheck shell=bash
+# loh transcript --turn <name>: the last turn's final message, for `loh watch` to
+# read aloud (see "The last turn" below). One JSON object:
+#   {"id":..,"ts":..,"age":<seconds>,"text":..,"matt":bool,"open":bool}
+# with only "open" while no turn has a final message. "matt" says the turn took a
+# message from Matt; "open" says the session goes on past that message.
+#
 # loh transcript [--archived] <name> [--last N]: the chat of an agent, from its Claude Code
 # session file, as one JSON array on stdout:
 #   [{"role":"user"|"assistant","text":"...","ts":"<ISO time>","id":"<session line uuid>"}, ...]
@@ -35,11 +41,16 @@ set -euo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/common.sh"
 
 usage() {
-  echo "Usage: loh transcript [--archived] <name> [--last N]" >&2
+  echo "Usage: loh transcript [--archived] <name> [--last N] | loh transcript --turn <name>" >&2
   exit 2
 }
 archived=""
-if [[ "${1:-}" == "--archived" ]]; then
+turn=""
+if [[ "${1:-}" == "--turn" ]]; then
+  turn=1
+  shift
+  [[ $# -eq 1 ]] || usage
+elif [[ "${1:-}" == "--archived" ]]; then
   archived=1
   shift
 fi
@@ -76,6 +87,7 @@ else
   cwd="$(jq -r '.cwd // ""' <<<"$info")"
   agent="$(jq -r '(.argv // []) as $a | ([range(0; $a | length - 1) | select($a[.] == "--agent") | $a[. + 1]] | first) // ""' <<<"$info")"
   [[ -n "$cwd" ]] || {
+    [[ -z "$turn" ]] || { echo '{"open":false}'; exit 0; }
     echo "[]"
     exit 0
   }
@@ -105,7 +117,77 @@ if [[ -d "$dir" ]]; then
   fi
 fi
 if [[ -z "$file" ]]; then
+  [[ -z "$turn" ]] || { echo '{"open":false}'; exit 0; }
   echo "[]"
+  exit 0
+fi
+
+# The last turn. A turn's messages come in as user lines or, while the agent
+# works, as queued_command attachments. It is Matt's if any of them is his: typed
+# (in the terminal or the office panel) or from Discord, and not one the chat
+# above shows as an agent's, as the launch prompt, or not at all. A turn is over
+# at its turn_duration line or an interrupt. Without those, a final message ends
+# it once another message comes in; harness lines with no origin (hook feedback)
+# are part of the turn they are in. The final message is the text of the last
+# assistant message that ended a turn.
+# Only the last LOH_TURN_BYTES of the file (default 20 MB) are parsed, because
+# sessions grow to hundreds of MB. In a file cut that way the first message seen
+# is not the session's first, so it is never taken for the launch prompt; a
+# turn longer than the cut counts as Matt's only if a message of his is in it.
+if [[ -n "$turn" ]]; then
+  bytes="${LOH_TURN_BYTES:-20000000}"
+  [[ "$bytes" =~ ^[1-9][0-9]*$ ]] || die "LOH_TURN_BYTES must be a positive integer, got: $bytes"
+  cut=false
+  (($(wc -c <"$file") <= bytes)) || cut=true
+  # shellcheck disable=SC2016
+  tail -c "$bytes" "$file" | jq -cnR --argjson cut "$cut" '
+    def textof: if type == "string" then . elif type == "array" then ([.[] | select(.type == "text") | .text] | join("\n")) else "" end;
+    def clean: gsub("(?s)<system-reminder>.*?</system-reminder>"; "") | gsub("^\\s+|\\s+$"; "");
+    # A reply keeps the indent of its first line: it may be code, which `loh speak` skips.
+    def reply: gsub("(?s)<system-reminder>.*?</system-reminder>"; "") | sub("^(\\s*\\n)+"; "") | sub("\\s+$"; "");
+    def new_turn: .matt = false | .over = false | .answered = false;
+    reduce (inputs | fromjson? | select(type == "object" and (.isSidechain | not))) as $l
+      ({matt: false, over: false, answered: false, seen: $cut, ans: null, open: false};
+       if $l.type == "system" and $l.subtype == "turn_duration" then .over = true
+       elif $l.type == "user" or ($l.type == "attachment" and $l.attachment.type == "queued_command") then
+         (if $l.type == "attachment" then $l.attachment.prompt else $l.message.content end) as $c
+         | (if $l.type == "attachment" then ($l.attachment.origin.kind // $l.origin.kind) else $l.origin.kind end) as $k
+         | ($c | textof | clean) as $t
+         | if $l.isCompactSummary or $l.isVisibleInTranscriptOnly
+              or (($c | type) == "array" and any($c[]; .type == "tool_result")) then .
+           elif ($t | startswith("[Request interrupted by user")) then .over = true | .open = false
+           elif ($l.isMeta and $k == null) or $t == "" then .
+           else
+             (if .over or .answered then new_turn else . end)
+             | .open = true
+             | if ($t | test("^<(local-)?command-|^<hc>|^<task-notification>")) then .
+               else
+                 ($t | test("^<channel source=\"(plugin:discord:)?discord\"[^>]*>")) as $discord
+                 | ($t | test("^<pasted_content id=\"[^\"]*\">")) as $pasted
+                 | ($t | sub("^<pasted_content id=\"[^\"]*\">\\s*"; "") | startswith("<hc from=\"")) as $agent
+                 | .matt = (.matt or
+                     (if $discord then true
+                      elif ($k == null or $k == "human") and ($l.isMeta | not)
+                      then ($agent or ($pasted and (.seen | not))) | not
+                      else false end))
+                 | .seen = true
+               end
+           end
+       elif $l.type == "assistant" then
+         (if .over then new_turn else . end)
+         | $l.message as $m
+         | ($m.content | textof | reply) as $t
+         | if (($m.stop_reason // "") | IN("end_turn", "stop_sequence", "max_tokens"))
+              and ($l.isApiErrorMessage | not) and $t != "" then
+             (if .answered and .ans.mid == $m.id then .ans.text += "\n" + $t
+              else .ans = {id: ($l.uuid // ""), mid: $m.id, ts: ($l.timestamp // ""), text: $t, matt: .matt} end)
+             | .answered = true | .open = false
+           elif ($m.content | type) == "array" and any($m.content[]; .type == "tool_use") then .open = true
+           else . end
+       else . end)
+    | (if .ans == null then {} else
+         (.ans | del(.mid)) + {age: (now - ((.ans.ts | sub("\\.[0-9]+Z$"; "Z") | fromdateiso8601)? // 0) | floor)}
+       end) + {open: .open}'
   exit 0
 fi
 
