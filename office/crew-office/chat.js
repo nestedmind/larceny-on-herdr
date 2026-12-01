@@ -126,6 +126,55 @@ export function markdownOf(m) {
   return shownText(m).trim();
 }
 
+const FENCE = /^( *)(`{3,}(?=[^`]*$)|~{3,})(.*)$/;
+const LIST_ITEM = /^( *)([-*+]|\d{1,9}[.)])( +)/;
+const indentOf = (line) => line.length - line.replace(/^ +/, "").length;
+// Take up to `n` leading spaces off a line.
+const dedent = (line, n) => line.slice(Math.min(n, indentOf(line)));
+
+/**
+ * A message's Markdown cut at its fenced code blocks, as parts { src, code } in order: `src` is the part's own
+ * Markdown, `code` is what a block holds (no fences, no language tag), null for the text between blocks. A message
+ * with no block is one part, as written. A fence in a list item counts (the item's indent is taken off it, and off
+ * the item's text that follows, which would else read as indented code); one in a quote does not.
+ */
+export function splitCode(md) {
+  const lines = String(md).split(/\r?\n/);
+  const parts = [];
+  let text = [], item = -1, shift = 0; // item: where the current list item's text starts, -1 outside a list
+  const flush = () => {
+    const src = text.join("\n").replace(/^(?:[ \t]*\n)+/, "").replace(/\s+$/, "");
+    if (src) parts.push({ src, code: null });
+    text = [];
+  };
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    const open = FENCE.exec(line);
+    // Four spaces or more make an indented code block, except inside a list item.
+    if (!open || open[1].length > (item < 0 ? 3 : item + 3)) {
+      const li = LIST_ITEM.exec(line);
+      if (li) item = li[0].length;
+      else if (line.trim() && indentOf(line) === 0) item = -1;
+      if (shift && line.trim() && indentOf(line) < shift) shift = 0;
+      text.push(dedent(line, shift));
+      continue;
+    }
+    flush();
+    const [, indent, fence, info] = open;
+    const close = new RegExp(`^ {0,${indent.length + 3}}${fence[0]}{${fence.length},}[ \\t]*$`);
+    const body = [];
+    // A block that is never closed runs to the end of the message.
+    while (++i < lines.length && !close.test(lines[i])) body.push(dedent(lines[i], indent.length));
+    if (i >= lines.length) while (body.length && !body[body.length - 1].trim()) body.pop();
+    const code = body.join("\n");
+    parts.push({ src: [fence + info, ...body, fence].join("\n"), code });
+    shift = indent.length;
+  }
+  if (!parts.some((p) => p.code !== null)) return [{ src: String(md), code: null }];
+  flush();
+  return parts;
+}
+
 /** An agent's name for the screen: the first letter capitalised ("scofield" is "Scofield"). */
 export function displayName(name) {
   const s = String(name || "");

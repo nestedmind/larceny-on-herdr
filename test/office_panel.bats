@@ -15,7 +15,22 @@ panel_js() {
   local d="$BATS_TEST_TMPDIR/panel"
   mkdir -p "$d/node_modules/gpui-kit" "$d/node_modules/gpui-base" "$d/node_modules/herdr"
   cat > "$d/node_modules/gpui-kit/index.js" <<'JS'
-const el = () => new Proxy({}, { get: (_, k) => (...a) => { if (k === "on_mouse_down") (globalThis.HANDLERS ||= []).push(a); return el(); } });
+// An element keeps its id, and its handlers are filed in ON under "<id>:<method>". `when` runs its callback, as in
+// herdr. With OLD_HERDR set there is no on_selection_change, as in a herdr-app before 0.1.18.
+const el = () => {
+  let id = "";
+  const self = new Proxy({}, { get: (_, k) => {
+    if (k === "on_selection_change" && globalThis.OLD_HERDR) return undefined;
+    return (...a) => {
+      if (k === "id") id = a[0];
+      if (k === "when" && a[0]) a[1](self);
+      if (k === "on_mouse_down") (globalThis.HANDLERS ||= []).push(a);
+      if (k === "on_click" || k === "on_hover" || k === "on_selection_change") (globalThis.ON ||= {})[`${id}:${k}`] = a[0];
+      return self;
+    };
+  } });
+  return self;
+};
 export const div = el;
 export const svg = () => el();
 export const image = (p) => { (globalThis.IMAGES ||= []).push(p); return el(); };
@@ -25,7 +40,8 @@ globalThis.window ||= { paint_path: el };
 JS
   cat > "$d/node_modules/gpui-base/index.js" <<'JS'
 import { div } from "gpui-kit";
-export const v_flex = div, h_flex = div, Textarea = { new: () => div() }, TextView = { markdown: () => div() };
+export const v_flex = div, h_flex = div, Textarea = { new: () => div() };
+export const TextView = { markdown: (id, src) => { (globalThis.VIEWS ||= []).push([id, src]); const e = div(); e.id(id); return e; } };
 export const TextareaState = { new: () => { const s = { text: "", sets: [], set_value(v) { s.text = v; s.sets.push(v); delete s.sel; }, set_selected_range(r) { s.sel = r; }, selected_range: () => s.sel || { start: s.text.length, end: s.text.length }, replace(v) { const r = s.selected_range(); s.text = s.text.slice(0, r.start) + v + s.text.slice(r.end); s.sel = { start: r.start + v.length, end: r.start + v.length }; }, value: () => s.text, on(e, h) { (s.handlers ||= {})[e] = h; return true; }, focus() {}, set_soft_wrap() {}, set_auto_grow(a, b) { s.grow = [a, b]; } }; return s; } };
 export const ScrollHandle = { new: () => ({ scroll_to_item(i) { (globalThis.SCROLLS ||= []).push(i); } }) };
 JS
@@ -402,7 +418,7 @@ console.log(JSON.stringify(globalThis.CLIP[1]));'
 # its local position, which is where the pointer is in the panel.
 THEME='{ foreground: "#fff", muted: "#999", border: "#333", canvas: "#000", chrome: "#111", raised: "#222", surface: "#111", accent: "#06f", hover: "#222", popover: "#181818", blocked: "#f90", working: "#0f0", done: "#09f", idle: "#888" }'
 
-@test "right-click menu: a message's Copy message puts that message's text on the clipboard and shows Copied, and the menu goes" {
+@test "right-click menu: with nothing highlighted, a message's Copy puts its whole text on the clipboard, shows Copied, and the menu goes" {
   run panel_js '
 panel.turns = [{ role: "user", text: "Hi", ts: "" }, { role: "assistant", text: "**Hello**\n\n- a", ts: "" }];
 click((cx) => { panel.pressRight({ kind: "message", key: "m1", text: panel.turns[1].text }); panel.rootRight({ button: "right", local_position: { x: 40, y: 90 } }, cx); });
@@ -410,8 +426,147 @@ console.log(JSON.stringify([panel.menu.kind, panel.menu.x, panel.menu.y, panel.m
 click((cx) => panel.pickMenu("copy", cx));
 console.log(JSON.stringify([globalThis.CLIP, panel.copied, panel.menu]));'
   [ "$status" -eq 0 ]
-  [ "${lines[0]}" = '["message",40,90,[{"id":"copy","label":"Copy message","enabled":true}]]' ]
+  [ "${lines[0]}" = '["message",40,90,[{"id":"copy","label":"Copy","enabled":true}]]' ]
   [ "${lines[1]}" = '[["**Hello**\n\n- a"],"m1",null]' ]
+}
+
+# The highlight and the code chips (#182). Drawn the way herdr draws: render() files each element's handlers under its
+# id (ON) and each Markdown view (VIEWS), and a test calls them as herdr would. `row(i)` right-presses row i and opens
+# the menu, as a right click does: the row's own press first, then the panel root's.
+LOG_JS='
+const th = '"$THEME"';
+const draw = () => { globalThis.ON = {}; globalThis.VIEWS = []; globalThis.HANDLERS = []; click((cx) => panel.render(th, {}, cx)); };
+const view = (src) => globalThis.VIEWS.find((v) => v[1] === src)[0];
+const select = (id, text) => click((cx) => globalThis.ON[id + ":on_selection_change"](text === null ? null : { text }, cx));
+const row = (i) => {
+  // The rows are the handlers that name a message; the root is the one that turns what was named into a menu.
+  const hs = globalThis.HANDLERS.filter((a) => a[0] === "right").map((a) => a[1]);
+  const named = (h) => { panel.rightFor = null; panel.menu = null; try { click((cx) => h({ local_position: { x: 5, y: 5 } }, cx)); } catch (_) {} return panel.rightFor; };
+  const rows = hs.filter((h) => { const n = named(h); return n && n.kind === "message"; });
+  const root = hs.find((h) => { panel.menu = null; panel.rightFor = { kind: "message", key: "probe", text: "" }; click((cx) => h({ local_position: { x: 5, y: 5 } }, cx)); return !!panel.menu; });
+  panel.menu = null; panel.rightFor = null;
+  click((cx) => { rows[i]({}, cx); root({ local_position: { x: 5, y: 5 } }, cx); });
+};
+const pick = () => click((cx) => panel.pickMenu("copy", cx));
+const clip = () => globalThis.CLIP.at(-1);
+'
+
+@test "highlight: right-click Copy copies the highlighted text of that message, exactly, and the whole message once the highlight is cleared" {
+  run panel_js "$LOG_JS"'
+panel.turns = [{ role: "assistant", text: "**Hello** there friend", ts: "" }];
+draw();
+const v = view("**Hello** there friend");
+select(v, "Hello there");
+draw();
+row(0); pick();
+console.log(JSON.stringify([clip(), panel.copied !== null, panel.menu]));
+select(v, null);
+row(0); pick();
+console.log(JSON.stringify(clip()));'
+  [ "$status" -eq 0 ]
+  [ "${lines[0]}" = '["Hello there",true,null]' ]
+  [ "${lines[1]}" = '"**Hello** there friend"' ]
+}
+
+@test "highlight: one in another message does not count, and a highlight cleared by the click on the menu is still the one copied" {
+  run panel_js "$LOG_JS"'
+panel.turns = [{ role: "assistant", text: "first one", ts: "" }, { role: "user", text: "second one", ts: "" }];
+draw();
+select(view("first one"), "first");
+row(1); pick();
+console.log(JSON.stringify(clip()));
+row(0);
+select(view("first one"), null);
+pick();
+console.log(JSON.stringify(clip()));'
+  [ "$status" -eq 0 ]
+  [ "${lines[0]}" = '"second one"' ]
+  [ "${lines[1]}" = '"first"' ]
+}
+
+@test "highlight: it is forgotten when the log is drawn afresh (another agent, the other tab)" {
+  run panel_js "$LOG_JS"'
+panel.turns = [{ role: "assistant", text: "hello all", ts: "" }];
+const turns = panel.turns;
+draw(); select(view("hello all"), "hello");
+click((cx) => globalThis.ON["tab-activity:on_click"]({}, cx));
+draw();
+click((cx) => globalThis.ON["tab-chat:on_click"]({}, cx));
+draw(); row(0); pick();
+console.log(JSON.stringify(clip()));
+select(view("hello all"), "hello");
+click((cx) => panel.select({ ...agent, address: "t2", name: "Amy" }, cx));
+click((cx) => panel.select(agent, cx));
+panel.turns = turns;
+draw(); row(0); pick();
+console.log(JSON.stringify(clip()));'
+  [ "$status" -eq 0 ]
+  [ "${lines[0]}" = '"hello all"' ]
+  [ "${lines[1]}" = '"hello all"' ]
+}
+
+TWO_BLOCKS='const md = "Run this:\n\n```sh\nbats test/\n```\n\nthen:\n\n~~~js\nlet a = 1;\n\n  a++;\n~~~\n\ndone";
+panel.turns = [{ role: "assistant", text: md, ts: "" }];'
+
+@test "code chip: it shows on the block under the pointer only, copies only that block's code, and reads Copied" {
+  run panel_js "$LOG_JS$TWO_BLOCKS"'
+const chips = () => Object.keys(globalThis.ON).filter((k) => k.startsWith("copy-code-") && k.endsWith(":on_click")).sort();
+const boxes = () => Object.keys(globalThis.ON).filter((k) => k.startsWith("code-") && k.endsWith(":on_hover")).sort();
+draw();
+console.log(chips().length, boxes().length);
+const seen = [];
+for (const i of [0, 1]) {
+  const box = boxes()[i];
+  click((cx) => globalThis.ON[box](true, cx));
+  draw();
+  const c = chips();
+  click((cx) => globalThis.ON[c[0]]({}, cx));
+  seen.push([c.length, clip(), panel.copied.startsWith("code-")]);
+  click((cx) => globalThis.ON[box](false, cx));
+  panel.copied = null;
+  draw();
+  seen.push(chips().length);
+}
+console.log(JSON.stringify(seen));'
+  [ "$status" -eq 0 ]
+  [ "${lines[0]}" = "0 2" ]
+  [ "${lines[1]}" = '[[1,"bats test/",true],0,[1,"let a = 1;\n\n  a++;",true],0]' ]
+}
+
+@test "code chip: the message's chip and right-click Copy still copy the whole message, fences and all" {
+  run panel_js "$LOG_JS$TWO_BLOCKS"'
+draw(); row(0); pick();
+console.log(clip() === md);'
+  [ "$status" -eq 0 ]
+  [ "$output" = "true" ]
+}
+
+@test "highlight: in a message with code blocks it is copied from the text or from a block, and one that ran over several is joined in order" {
+  run panel_js "$LOG_JS$TWO_BLOCKS"'
+draw();
+const ids = globalThis.VIEWS.map((v) => v[0]);
+console.log(ids.length, new Set(ids).size);
+select(ids[1], "test/"); row(0); pick(); console.log(JSON.stringify(clip()));
+select(ids[2], "then:"); select(ids[1], "bats"); row(0); pick(); console.log(JSON.stringify(clip()));'
+  [ "$status" -eq 0 ]
+  [ "${lines[0]}" = "5 5" ]
+  [ "${lines[1]}" = '"test/"' ]
+  [ "${lines[2]}" = '"bats\nthen:"' ]
+}
+
+@test "older herdr-app: with no selection API the log draws, and right-click Copy copies the whole message" {
+  run panel_js 'globalThis.OLD_HERDR = true;'"$LOG_JS$TWO_BLOCKS"'
+draw(); row(0); pick();
+console.log(clip() === md, Object.keys(globalThis.ON).some((k) => k.endsWith(":on_selection_change")), JSON.stringify(taskErrors));'
+  [ "$status" -eq 0 ]
+  [ "$output" = "true false []" ]
+}
+
+@test "code chip: on a grouped turn that starts with a block, the block's chip moves left of the message's chip" {
+  run panel_js '
+console.log(JSON.stringify([panel.codeChipRight(0, true, false), panel.codeChipRight(1, false, false), panel.codeChipRight(0, false, false), panel.codeChipRight(0, false, true)]));'
+  [ "$status" -eq 0 ]
+  [ "$output" = "[6,6,34,190]" ]
 }
 
 @test "right-click menu: the chat box offers Cut, Copy and Paste; Cut takes the selection out and onto the clipboard" {
