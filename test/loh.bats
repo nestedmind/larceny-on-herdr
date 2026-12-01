@@ -44,10 +44,10 @@ setup() {
   [ "$output" = "9.8.7" ]
 }
 
-@test "the real bin/loh reports version 0.1.0" {
+@test "the real bin/loh reports version 0.1.1" {
   run "$REPO_ROOT/bin/loh" --version
   [ "$status" -eq 0 ]
-  [ "$output" = "0.1.0" ]
+  [ "$output" = "0.1.1" ]
 }
 
 @test "unknown command exits 2 with usage on stderr" {
