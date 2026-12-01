@@ -9,7 +9,7 @@
 import { View, div, image } from "gpui-kit";
 import { v_flex, h_flex, h_resizable, resizable_panel } from "gpui-base";
 import { terminals, panes, run, exec, appHome, notify, props, theme, settings, layout, shared, setShared, openOverlay, closeOverlay, focused, window as appWindow } from "herdr";
-import { OFFICE_PING_MS, confettiPieces, pingCall, newToasts, toastStep, toastDismiss, toastPhase, TOAST_SLIDE_MS, seededRand, rallyOf, standLook, MATT_SEAT_HOLD, mattSeatedAt, restAt, screensSeen, snapStay, LIGHTS_KEY, LIGHTS_SEEN_KEY, lightsFrom, lightsSignal, lightsValue, chimeSignal, chimeCall, chimePlayCall, cheerDone, PAD, TYPING_HOLD, aspectOf, doArgs, findNode as findNodeById, entryFor, floorKey, focusArrived, idleMinutesOf, mattTypingAt, newMemory, pickIdleMs, recoveryFor, chatGone, clampPanelW, crewOf, fullTerminalOverlay, termId, modNameOf, modScanCall, resolveModName, holdersAcquire, holdersRelease, panelWidthKey, PANEL_MIN, serialQueue, settingsCall, termHeld, fitScale, fullscreenPlan, restoreSteps, stageBg, layoutCrew, legsOf, prsCall, PRS_EVERY_MS, REPOS_EVERY_MS, lockCall, nextGoal, officePane, pathTo, pickWorkspace, posAt, repoNames, reposCall, crewCall, namesOf, reactDirCall, reactDirOf, stackTags, stageSize, startCall, startPlan, unlockCall, walkChain, WALK_SPEED, workspaceDir, mattOutOf, backCall, hiddenAt, mattOutStep } from "./crew.js";
+import { OFFICE_PING_MS, confettiPieces, pingCall, newToasts, toastStep, toastDismiss, toastPhase, TOAST_SLIDE_MS, seededRand, rallyOf, standLook, MATT_SEAT_HOLD, mattSeatedAt, restAt, screensSeen, screenAtRest, snapStay, LIGHTS_KEY, LIGHTS_SEEN_KEY, lightsFrom, lightsSignal, lightsValue, chimeSignal, chimeCall, chimePlayCall, cheerDone, PAD, TYPING_HOLD, aspectOf, doArgs, findNode as findNodeById, entryFor, floorKey, focusArrived, idleMinutesOf, mattTypingAt, newMemory, pickIdleMs, recoveryFor, chatGone, clampPanelW, crewOf, fullTerminalOverlay, termId, modNameOf, modScanCall, resolveModName, holdersAcquire, holdersRelease, panelWidthKey, PANEL_MIN, serialQueue, settingsCall, termHeld, fitScale, fullscreenPlan, restoreSteps, stageBg, layoutCrew, legsOf, prsCall, PRS_EVERY_MS, REPOS_EVERY_MS, lockCall, nextGoal, officePane, pathTo, pickWorkspace, posAt, repoNames, reposCall, crewCall, namesOf, reactDirCall, reactDirOf, stackTags, stageSize, startCall, startPlan, unlockCall, walkChain, WALK_SPEED, workspaceDir, mattOutOf, backCall, hiddenAt, mattOutStep } from "./crew.js";
 import { speakingSignal, stopSpeakingCall, listenCall, VOICE_PING_MS, voiceCall, voiceSignal } from "./voice.js";
 import { VoicesPopover } from "./voicespop.js";
 import { BLOCKED, PAL, SLOTS, ball, confettiEls, dogEls, figureBox, floorLayer, floorSvg, floorSvgName, glow, hitBox, labels, laptopEl, mover, nightLayers, personEls, placeLaptops, roomNameBox, speakingEl, wallScreen, Layer } from "./draw.js";
@@ -1207,10 +1207,11 @@ export default class CrewOffice extends View {
     // does not change before they set off.
     const looks = new Map(L.people.map((p) => [p.id, standLook(this.looks.get(p.id), p, mo.get(p.id).rest, mo.get(p.id).walking)]));
     this.looks = looks;
-    // The meeting room's laptops lie on the table before their owners' chairs, lit while the owner is at rest there.
+    // The meeting room's laptops lie on the table before their owners' chairs. Their screens follow the owner's state as
+    // desk screens do; one whose owner is being sent away from the table is dim.
     const laptops = placeLaptops(L, L.people.filter((p) => looks.get(p.id).laptop).map((p) => {
       const m = mo.get(p.id);
-      return { id: p.id, x: m.x, y: m.y, face: looks.get(p.id).lapFace, lit: m.rest };
+      return { id: p.id, x: m.x, y: m.y, face: looks.get(p.id).lapFace, screen: screenAtRest(p.lapScreen || "dim", m.rest) };
     }));
     const rally = rallyOf(L.people.map((p) => ({ look: looks.get(p.id), walking: mo.get(p.id).walking })));
     // People, back to front: sorted by y each render.
@@ -1224,7 +1225,9 @@ export default class CrewOffice extends View {
       const look = looks.get(p.id);
       // Matt, out and at rest at the entrance, has left the floor.
       const gone = p.id === "matt" && hiddenAt(p, m.rest && !m.walking);
-      const kids = gone ? [] : p.id === "dog" ? dogEls(p, k, m.walking, m.face) : personEls({ ...p, mug: look.mug, paddle: look.paddle }, k, m.face, m.walking, L, m.rest);
+      // Typing hands go where their laptop lies, which may have slid along the table.
+      const lapSlide = laptops.find((lap) => lap.id === p.id)?.slide || 0;
+      const kids = gone ? [] : p.id === "dog" ? dogEls(p, k, m.walking, m.face) : personEls({ ...p, mug: look.mug, paddle: look.paddle, lapSlide }, k, m.face, m.walking, L, m.rest);
       const clickable = !!p.agent || (!p.running && p.id !== "matt" && p.id !== "dog");
       return mover("m-" + p.id, m.from, m.chain, k, m.walking, figureBox(p.id, k, kids));
     });
@@ -1250,11 +1253,18 @@ export default class CrewOffice extends View {
     const sized = L.people.map((p) => {
       const a = p.agent;
       const where = a ? [a.repo, a.pr, a.round].some(Boolean) : false;
-      const w = a ? Math.min(100, Math.max(64, 100 * k)) : (p.name.length + (p.running || p.id === "matt" || p.id === "dog" ? 0 : 9)) * 6.4 + 26;
       const h = a ? 4 + 13 + 11 + (where ? 11 : 0) + (a.withMatt ? 13 : 0) : 17;
       const m = mo.get(p.id);
-      const left = Math.min(Math.max(2, u(m.x) - w / 2), Math.max(2, u(L.W) - w - 2));
       const up = p.tag.up && !m.walking;
+      // The room whose walls hold the tag of someone at rest in the top row, at a desk or the meeting table. (A tag above
+      // the meeting table has rules of its own, below.)
+      const desk = p.place === "desk" ? L.desks.find((d) => d.key === p.desk) : null;
+      const room = m.walking ? null : desk ? L.rooms.find((r) => r.key === desk.room) : p.place === "meeting" && !up ? meet : null;
+      // An agent's tag is no wider than that room, which is narrow on a small floor.
+      const full = a ? Math.min(100, Math.max(64, 100 * k)) : (p.name.length + (p.running || p.id === "matt" || p.id === "dog" ? 0 : 9)) * 6.4 + 26;
+      const w = a && room ? Math.min(full, u(room.w) - 4) : full;
+      const lo = room ? u(room.x) + 2 : 2, hi = room ? u(room.x + room.w) - w - 2 : u(L.W) - w - 2;
+      const left = Math.min(Math.max(lo, u(m.x) - w / 2), Math.max(lo, hi));
       // An up tag at the meeting table has little room above it, and the room's name and wall screen beside it (see
       // stackTags' bounds). It stays in the meeting room, unless the room is too narrow to show it clear of the others.
       const bounds = up && p.place === "meeting" ? { top: u(2), left: u(meet.x) + 2, right: u(meet.x + meet.w) - w - 2, floor: { left: 2, right: u(L.W) - w - 2 } } : undefined;
@@ -1274,8 +1284,8 @@ export default class CrewOffice extends View {
     // change in the lit screens (an agent changing state) keeps the last finished night on screen until the new one is built.
     let nightEls = [];
     if (!this.lights) {
-      const bright = laptops.filter((lap) => lap.lit);
-      const nkey = `${key}|${lit.map(([d, s]) => `${d.cx},${d.y},${s}`).join(";")}|${bright.map((lap) => `${lap.x},${lap.y},${lap.face},${lap.slide || 0}`).join(";")}`;
+      const bright = laptops.filter((lap) => lap.screen !== "dim");
+      const nkey = `${key}|${lit.map(([d, s]) => `${d.cx},${d.y},${s}`).join(";")}|${bright.map((lap) => `${lap.x},${lap.y},${lap.face},${lap.slide || 0},${lap.screen}`).join(";")}`;
       if (!this.night || this.night.key !== nkey) this.night = { key: nkey, layers: nightLayers(L, lit, bright) };
       let budget = BUILD_MS;
       for (const layer of this.night.layers) {

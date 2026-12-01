@@ -2047,7 +2047,7 @@ const check = (terminals, w, h) => {
   let root; for (let i = 0; i < 60; i++) { later(3000); root = render(); timers.filter((t) => !t.cancelled).forEach((t) => { t.cancelled = true; t.fn({ notify() {} }); }); }
   const L = office.layoutNow, k = crew.fitScale(office.size, L).k, meet = L.rooms.find((r) => r.kind === "meet");
   // The screen as the floor draws it: 38 by 11, 26 into the room and 6 down, in the middle of however wide the room has grown.
-  const sx = (meet.x0 + 26 + meet.sx + meet.gw / 2) * k, screen = { x0: sx, y0: (6 + meet.sy) * k, x1: sx + 38 * k, y1: (17 + meet.sy) * k };
+  const sx = (crew.meetLeft(meet) + 26 + meet.sx + meet.gw / 2) * k, screen ={ x0: sx, y0: (6 + meet.sy) * k, x1: sx + 38 * k, y1: (17 + meet.sy) * k };
   const ups = L.people.filter((p) => p.place === "meeting" && p.face === "s").map((p) => {
     const n = find(root, p.agent ? "tag-" + p.agent.address : "tag-" + p.id);
     const x0 = p.x * k + n.props.left[0], y0 = p.y * k + n.props.top[0];
@@ -2141,6 +2141,142 @@ render(); later(3000); render(); later(100); root = render();
 console.log(faces, gap, saraOff, slid, laps(root), yodaOff());'
   [ "$status" -eq 0 ]
   [ "$output" = "wn 1.00 0.00 -3.40 laptop-yoda 0.00" ]
+}
+
+@test "the office has Yoda typing and his laptop at work while he works, follows each change of state, and stops both for the walk" {
+  run office_js "$LAPTOP"'
+const hands = () => all(find(render(), "m-yoda")).filter((n) => n.props.loop && n.props.loop[1] && n.props.loop[1].period === 260).length;
+const fills = { work: "#3fae69f2", dim: "#1d2230e6" };
+// The colour of the strip on the laptop as drawn: the last shape of its element.
+const strip = (root, name) => { const n = find(root, name); if (!n) return "-"; const f = all(n).map((q) => q.fill).filter(Boolean).at(-1); return Object.keys(fills).find((s) => fills[s] === f) || f; };
+const colours = (await import("./draw.mjs")).PAL;
+const now = () => [hands(), strip(render(), "laptop-yoda")].join(":");
+sitDown();
+const out = [now()];
+yoda().status = "idle"; out.push(now());
+yoda().status = { state: "blocked", kind: "permission" }; out.push(now() === "0:" + colours.perm + "f2");
+yoda().status = { state: "blocked", kind: "question" }; out.push(now() === "0:" + colours.q + "f2");
+yoda().status = "blocked"; out.push(now() === "0:" + colours.esc + "f2");
+yoda().status = "done"; out.push(now());
+yoda().status = "working"; out.push(now());
+// Sent away: during the hold before the walk he is still in his chair, with nothing on the keys and the screen off.
+yoda().status = "done"; yoda().labels.place = "lounge"; out.push(now());
+later(3000); render(); later(100); render(); out.push(walking(), now());
+console.log(out.join(" "));'
+  [ "$status" -eq 0 ]
+  [ "$output" = "2:work 0:dim true true true 0:dim 2:work 0:dim true 0:-" ]
+}
+
+@test "with the lights off a laptop shows through the dark only while it is on, and the night follows its state" {
+  run office_js "$LAPTOP"'
+const colours = (await import("./draw.mjs")).PAL;
+sitDown();
+office.lights = false;
+const night = () => { let root; for (let i = 0; i < 40; i++) root = render(); const fills = office.night.layers[1].ops.map((o) => o.fill);
+  return [!!find(root, "laptop-night-yoda"), ["work", "perm"].filter((s) => fills.includes(colours[s] + (s === "work" ? "0f" : "0f"))).join("+") || "-"].join(":"); };
+const out = [night()];
+yoda().status = { state: "blocked", kind: "permission" }; out.push(night());
+yoda().status = "idle"; out.push(night(), !!find(render(), "laptop-yoda"));
+yoda().status = "working"; out.push(night());
+console.log(out.join(" "));'
+  [ "$status" -eq 0 ]
+  [ "$output" = "true:work true:perm false:- true true:work" ]
+}
+
+# ---------- the top row's widths (#202) ----------
+
+@test "with 1, 2, 3 and 5 repos on a narrow and a wide pane, every person in a top-row room and their tag are inside it" {
+  run office_js '
+const crew = await import("./crew.mjs");
+const T = (name, role, repo, extra = {}) => ({ address: "t" + name, name, state: "live", agent: "claude", status: "working", labels: { crew: "sandbox", role, task: repo ? repo + "#202" : "", pr: repo ? "12" : "", step: "reading the whole of a long step", ...extra } });
+const bad = [];
+let seen = 0;
+for (const repos of [["api"], ["api", "web"], ["api", "web", "app"], ["api", "web", "app", "docs", "infra"]]) {
+  for (const [w, h] of [[520, 900], [1990, 700]]) {
+    globalThis.TERMS = [T("scofield", "coordinator", ""), T("amy", "reviewer", ""), T("maya", "", ""), T("opemipo", "", ""), T("yoda", "advisor", ""), T("sara", "teacher", ""),
+      ...repos.flatMap((r, i) => [0, 1].map((n) => T("zed" + i + n, "coder", r, { pr: "" })))];
+    fresh(); office.repos = repos; office.loadRepos = () => {}; office.size = { width: w, height: h };
+    let root; for (let i = 0; i < 60; i++) { later(3000); root = render(); timers.filter((t) => !t.cancelled).forEach((t) => { t.cancelled = true; t.fn({ notify() {} }); }); }
+    const L = office.layoutNow, k = crew.fitScale(office.size, L).k;
+    for (const p of L.people.filter((q) => q.place === "desk" || q.place === "meeting")) {
+      const d = p.place === "desk" ? L.desks.find((q) => q.key === p.desk) : null;
+      const r = d ? L.rooms.find((q) => q.key === d.room) : L.rooms.find((q) => q.kind === "meet");
+      if (p.x - 7 < r.x || p.x + 7 > r.x + r.w) bad.push(repos.length + "@" + w + ":" + p.id + ":person");
+      const n = find(root, "tag-" + p.agent.address);
+      const x0 = p.x * k + n.props.left[0], x1 = x0 + n.props.w[0];
+      if (x0 < r.x * k - 0.01 || x1 > (r.x + r.w) * k + 0.01) bad.push(repos.length + "@" + w + ":" + p.id + ":tag");
+      seen++;
+    }
+  }
+}
+console.log(seen, bad.join(" ") || "all inside");'
+  [ "$status" -eq 0 ]
+  [ "$output" = "92 all inside" ]
+}
+
+# The leads room's pill and the repo chips as drawn, against the tags, the desks and the rooms, with 1, 2, 3 and 5 repos
+# on panes from the plan's smallest to a wide one. `crewOf(repos)` is who is in the office.
+LABELS='
+const crew = await import("./crew.mjs");
+const T = (name, role, repo, extra = {}) => ({ address: "t" + name, name, state: "live", agent: "claude", status: "working", labels: { crew: "sandbox", role, task: repo ? repo + "#202" : "", step: "reading the whole of a long step", ...extra } });
+const over = (a, b) => a.x0 < b.x1 - 0.01 && b.x0 < a.x1 - 0.01 && a.y0 < b.y1 - 0.01 && b.y0 < a.y1 - 0.01;
+// A drawn pill: whitespace-nowrap text in a box as wide as its text needs, or as it is told to be.
+const pillBox = (n, text) => { const x0 = n.props.left[0], y0 = n.props.top[0], w = n.props.w ? n.props.w[0] : text.length * (n.props.h[0] - 5) * 0.62 + 12; return { x0, y0, x1: x0 + w, y1: y0 + n.props.h[0] }; };
+const each = (names, crewOf, fn) => {
+  for (const repos of names) for (const [w, h] of [[520, 900], [496, 304], [976, 592], [1990, 700]]) {
+    globalThis.TERMS = crewOf(repos);
+    fresh(); office.repos = repos; office.loadRepos = () => {}; office.size = { width: w, height: h };
+    let root; for (let i = 0; i < 60; i++) { later(3000); root = render(); timers.filter((t) => !t.cancelled).forEach((t) => { t.cancelled = true; t.fn({ notify() {} }); }); }
+    const L = office.layoutNow, k = crew.fitScale(office.size, L).k;
+    fn(root, L, k, repos.length + "@" + w + "x" + h);
+  }
+};
+'
+
+@test "no name tag covers the leads room's label, with Scofield and Amy seated and the other two leads desks taken or not" {
+  run office_js "$LABELS"'
+const bad = [];
+let seen = 0;
+for (const leads of [["scofield", "amy"], ["scofield", "amy", "maya", "opemipo"]]) {
+  const crewOf = (repos) => [...leads.map((n) => T(n, n === "scofield" ? "coordinator" : n === "amy" ? "reviewer" : "", "")), T("yoda", "advisor", ""), T("sara", "teacher", ""),
+    ...repos.map((r, i) => T("zed" + i, "coder", r))];
+  each([["api"], ["api", "web"], ["api", "web", "app"], ["api", "web", "app", "docs", "infra"]], crewOf, (root, L, k, at) => {
+    const room = L.rooms.find((r) => r.kind === "leads");
+    const n = all(root.node).find((q) => q.kids.includes("LEADS"));
+    const pill = pillBox(n, "LEADS");
+    if (pill.x0 < room.x * k || pill.x1 > (room.x + room.w) * k || pill.y0 < 0 || pill.y1 > room.h * k) bad.push(at + ":outside");
+    for (const p of L.people.filter((q) => q.agent)) {
+      const tag = find(root, "tag-" + p.agent.address).props;
+      const x0 = p.x * k + tag.left[0], y0 = p.y * k + tag.top[0];
+      if (over(pill, { x0, y0, x1: x0 + tag.w[0], y1: y0 + 4 + 13 + 11 + (p.agent.repo ? 11 : 0) })) bad.push(at + ":" + p.id);
+    }
+    // From the plan'"'"'s own size up, the label lies on no desk.
+    if (k >= 1) for (const d of L.desks) if (over(pill, { x0: d.x * k, y0: d.y * k, x1: (d.x + d.w) * k, y1: (d.y + d.h) * k })) bad.push(at + ":desk:" + d.key);
+    seen++;
+  });
+}
+console.log(seen, bad.join(" ") || "clear");'
+  [ "$status" -eq 0 ]
+  [ "$output" = "32 clear" ]
+}
+
+@test "a long repo name's chip stays inside its room, cut short where the room is too narrow, and a short one is drawn whole" {
+  run office_js "$LABELS"'
+const bad = [];
+let cut = 0, whole = 0;
+const names = [["larceny-on-herdr"], ["larceny-on-herdr", "web"], ["larceny-on-herdr", "web", "app"], ["larceny-on-herdr", "web", "app", "docs", "infra"]];
+each(names, () => [T("scofield", "coordinator", "")], (root, L, k, at) => {
+  for (const r of L.rooms.filter((q) => q.kind === "repo")) {
+    const n = all(root.node).find((q) => q.kids.includes(r.label));
+    const pill = pillBox(n, r.label);
+    if (pill.x0 < r.x * k || pill.x1 > (r.x + r.w) * k + 0.01) bad.push(at + ":" + r.label + ":outside");
+    if (Math.abs((pill.x0 + pill.x1) / 2 - (r.x + r.w / 2) * k) > 0.01) bad.push(at + ":" + r.label + ":off-centre");
+    if (n.props.w) { cut++; if (!("truncate" in n.props)) bad.push(at + ":" + r.label + ":not-truncated"); if (r.label === "web") bad.push(at + ":web:cut"); } else whole++;
+  }
+});
+console.log(cut > 0, whole > 0, bad.join(" ") || "inside");'
+  [ "$status" -eq 0 ]
+  [ "$output" = "true true inside" ]
 }
 
 # ---- voice: Read aloud, the speaking mark and the Voices screen (ticket #180) ----

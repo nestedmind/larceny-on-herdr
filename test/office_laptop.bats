@@ -23,8 +23,10 @@ function el() { const node = { kids: [], props: {} }; const p = new Proxy(node, 
 export const div = el;
 export const svg = () => el();
 globalThis.window = { paint_path: (path, fill) => { const e = el(); e.node.fill = fill; return e; } };
-const mk = () => { const b = new Proxy({}, { get: (t, k) => k === "build" ? () => ({}) : () => b }); return b; };
-export const PathBuilder = { fill: mk, stroke: mk };
+const mk = (stroke) => { const cmds = []; const b = new Proxy({}, { get: (t, k) => k === "build" ? () => ({ cmds, stroke }) : (...a) => { cmds.push([k, ...a]); return b; } }); return b; };
+export const PathBuilder = { fill: () => mk(0), stroke: (w) => mk(w) };
+const paint = window.paint_path;
+window.paint_path = (path, fill) => { const e = paint(path, fill); e.node.path = path; return e; };
 JS
   echo '{"type":"module"}' > "$d/package.json"
   for f in crew draw; do sed 's#from "\./crew\.js"#from "./crew.mjs"#' "$(mod_dir)/$f.js" > "$d/$f.mjs"; done
@@ -109,7 +111,7 @@ console.log(crew.standLook(sat, { laptop: true, face: "n" }, false, true).laptop
 @test "an east-facing laptop at a side chair: the deck 5.9 inside the table edge, three key rows by the hinge, the trackpad by the person, the lid beyond with its strip facing them" {
   run draw_js '
 const table = { x: 100, y: 40, w: 40, h: 36 };
-const s = draw.laptopShapes({ meetTable: table }, { x: 95, y: 50, face: "e", lit: true });
+const s = draw.laptopShapes({ meetTable: table }, { x: 95, y: 50, face: "e", screen: "work" });
 const r = (v) => +v.toFixed(2);
 console.log(s.map((q) => [r(q.x), r(q.y), r(q.w), r(q.h), q.r, q.fill].join(",")).join("\n"));'
   [ "$status" -eq 0 ]
@@ -126,7 +128,7 @@ console.log(s.map((q) => [r(q.x), r(q.y), r(q.w), r(q.h), q.r, q.fill].join(",")
   run draw_js '
 const table = { x: 100, y: 40, w: 40, h: 36 }, W = { meetTable: table };
 const r = (v) => +v.toFixed(2);
-const draw1 = (at) => draw.laptopShapes(W, { ...at, lit: true });
+const draw1 = (at) => draw.laptopShapes(W, { ...at, screen: "work" });
 // Each shape as [distance into the table from the edge in front of the person, offset along the edge, depth, width].
 const local = (at) => draw1(at).map((q) => {
   const f = at.face;
@@ -144,7 +146,7 @@ console.log(local({ x: 145, y: 66, face: "w" }) === east, local({ x: 109, y: 35,
 @test "a chair further from the table has its deck nearer the edge, and never nearer than 0.6" {
   run draw_js '
 const W = { meetTable: { x: 100, y: 40, w: 40, h: 36 } };
-console.log([5, 8, 10, 10.3, 12, 20].map((gap) => +(draw.laptopShapes(W, { x: 100 - gap, y: 50, face: "e", lit: true })[0].x - 100).toFixed(2)).join(" "));'
+console.log([5, 8, 10, 10.3, 12, 20].map((gap) => +(draw.laptopShapes(W, { x: 100 - gap, y: 50, face: "e", screen: "work" })[0].x - 100).toFixed(2)).join(" "));'
   [ "$status" -eq 0 ]
   [ "$output" = "5.9 2.9 0.9 0.6 0.6 0.6" ]
 }
@@ -157,7 +159,7 @@ for (const aspect of [0, 1, 3]) {
   const t = w.meetTable;
   const chairs = [...w.meetingSpots, w.meetSeats.yoda, w.meetSeats.sara];
   const boxes = chairs.map((c) => {
-    const s = draw.laptopShapes(w, { x: c.x, y: c.y, face: c.face, lit: true });
+    const s = draw.laptopShapes(w, { x: c.x, y: c.y, face: c.face, screen: "work" });
     const x0 = Math.min(...s.map((q) => q.x)), y0 = Math.min(...s.map((q) => q.y));
     const x1 = Math.max(...s.map((q) => q.x + q.w)), y1 = Math.max(...s.map((q) => q.y + q.h));
     const inside = x0 >= t.x - 1e-6 && y0 >= t.y - 1e-6 && x1 <= t.x + t.w + 1e-6 && y1 <= t.y + t.h + 1e-6;
@@ -184,13 +186,170 @@ console.log(g.ops.filter((o) => o.fill === draw.PAL.woodDark && o.div && [o.div.
   [ "$output" = "1 40 36" ]
 }
 
-@test "a laptop whose owner is not at rest has a dim strip" {
+@test "a laptop's strip has a desk screen's colour for each state: work, perm, q, esc and dim" {
   run draw_js '
 const W = { meetTable: { x: 100, y: 40, w: 40, h: 36 } };
-const strip = (lit) => draw.laptopShapes(W, { x: 95, y: 50, face: "e", lit }).at(-1).fill;
-console.log(strip(true) === draw.PAL.work + "f2", strip(false) === draw.PAL.screen + "e6", draw.PAL.laptopKey);'
+const desk = { side: "n", cx: 50, y: 40, h: 16 };
+console.log(["work", "perm", "q", "esc", "dim"].map((screen) => {
+  const mine = draw.laptopShapes(W, { x: 95, y: 50, face: "e", screen }).at(-1).fill;
+  const theirs = draw.glow(desk, screen, 1)[0].node.kids.map((k) => k.node.fill)[0];
+  return screen + ":" + (mine === theirs);
+}).join(" "), draw.PAL.laptopKey);'
   [ "$status" -eq 0 ]
-  [ "$output" = "true true #b9c1cc" ]
+  [ "$output" = "work:true perm:true q:true esc:true dim:true #b9c1cc" ]
+}
+
+# The elements of a laptop that loop: what each loops, from and to (in world units), and the box of what carries it.
+LOOPS='
+const walk = (n, f) => { f(n); (n.kids || []).forEach((c) => c && c.node && walk(c.node, f)); };
+const loops = (el) => { const out = []; walk(el.node, (n) => { if (n.props.loop) out.push(n); }); return out; };
+'
+
+@test "a laptop screen blinks while blocked, as a desk screen does, and does not at work or dim" {
+  run draw_js "$LOOPS"'
+const W = { meetTable: { x: 100, y: 40, w: 40, h: 36 } };
+console.log(["perm", "q", "esc", "work", "dim"].map((screen) => {
+  const l = loops(draw.laptopEl(W, { x: 95, y: 50, face: "e", screen }, 2, "l")).filter((n) => n.props.loop[0] === "opacity");
+  return screen + ":" + l.map((n) => [n.props.loop[1].from, n.props.loop[1].to, n.props.loop[1].period].join("/")).join("+");
+}).join(" "));'
+  [ "$status" -eq 0 ]
+  [ "$output" = "perm:0.35/0.95/1000 q:0.35/0.95/1000 esc:0.35/0.95/1000 work: dim:" ]
+}
+
+@test "a working laptop screen has a cursor sweeping inside its strip, whichever way it faces; no other screen has one" {
+  run draw_js "$LOOPS"'
+const w = crew.worldFor(["api"]);
+const k = 4;
+const chairs = [w.meetSeats.yoda, w.meetSeats.sara, w.meetingSpots[2], w.meetingSpots[4]];
+console.log(chairs.map((c) => {
+  const lap = { ...c, screen: "work" };
+  const strip = draw.laptopShapes(w, lap).at(-1);
+  const bars = loops(draw.laptopEl(w, lap, k, "l"));
+  if (bars.length !== 1) return c.face + ":" + bars.length;
+  const p = bars[0].props, [axis, l] = p.loop;
+  const box = { left: p.left[0] / k, top: p.top[0] / k, w: p.w[0] / k, h: p.h[0] / k };
+  const along = c.face === "e" || c.face === "w" ? "top" : "left";
+  const inside = (at) => { const b = { ...box, [axis]: at / k }; return b.left >= strip.x - 1e-6 && b.top >= strip.y - 1e-6 && b.left + b.w <= strip.x + strip.w + 1e-6 && b.top + b.h <= strip.y + strip.h + 1e-6; };
+  return [c.face, axis === along, inside(l.from), inside(l.to), l.to > l.from, l.period].join(":");
+}).join(" "));
+console.log(["perm", "q", "esc", "dim"].map((screen) => loops(draw.laptopEl(w, { ...chairs[0], screen }, k, "l")).filter((n) => n.props.loop[0] !== "opacity").length).join(""));'
+  [ "$status" -eq 0 ]
+  [ "${lines[0]}" = "e:true:true:true:true:1440 w:true:true:true:true:1440 s:true:true:true:true:1440 n:true:true:true:true:1440" ]
+  [ "${lines[1]}" = "0000" ]
+}
+
+# ---------- Yoda and Sara type, and their screens follow their state (#202) ----------
+
+@test "a working Yoda or Sara at their meeting seat is typing; idle, done, blocked, elsewhere or with no session they are not" {
+  run crew_js "$HELPERS"'
+const at = (status, extra = {}) => {
+  const L = lay([T("yoda", status, {role: "advisor", ...extra}), T("sara", status, {role: "teacher", ...extra})]);
+  return ["yoda", "sara"].map((i) => { const p = L.people.find((q) => q.id === i); return p.place + ":" + p.typing; }).join(",");
+};
+console.log(at("working"));
+console.log(at("idle"));
+console.log(at("done"));
+console.log(at("blocked"));
+console.log(at("idle", {place: "lounge"}));
+console.log(lay([]).people.filter((p) => p.id === "yoda" || p.id === "sara").map((p) => !!p.typing).join(","));'
+  [ "$status" -eq 0 ]
+  [ "${lines[0]}" = "meeting:true,meeting:true" ]
+  [ "${lines[1]}" = "meeting:false,meeting:false" ]
+  [ "${lines[2]}" = "meeting:false,meeting:false" ]
+  [ "${lines[3]}" = "meeting:false,meeting:false" ]
+  [ "${lines[4]}" = "lounge:false,lounge:false" ]
+  [ "${lines[5]}" = "false,false" ]
+}
+
+@test "in a meeting Matt called, the advisor and the teacher type and light their laptops by state; a coder there does neither" {
+  run crew_js "$HELPERS"'
+const m = (n, status, role) => T(n, status, {role, meeting: "1"});
+const who = (L) => ["yoda", "sara", "sheba", "matt"].map((i) => { const p = L.people.find((q) => q.id === i); return [i, !!p.typing, p.lapScreen || "-"].join(":"); }).join(" ");
+console.log(who(lay([m("yoda", "working", "advisor"), m("sara", "idle", "teacher"), m("sheba", "working", "coder")])));
+console.log(who(lay([m("yoda", "blocked", "advisor"), m("sara", "working", "teacher"), m("sheba", "idle", "coder")])));'
+  [ "$status" -eq 0 ]
+  [ "${lines[0]}" = "yoda:true:work sara:false:dim sheba:false:- matt:false:-" ]
+  [ "${lines[1]}" = "yoda:false:esc sara:true:work sheba:false:- matt:false:-" ]
+}
+
+@test "a renamed roster's advisor and teacher type and have the same screens; a coder called yoda does not" {
+  run crew_js "$HELPERS"'
+const names = {coordinator: "Boss", reviewer: "Rev", advisor: "Obi", teacher: "Ada", coders: ["Yoda"], person: ""};
+const L = lay([T("obi", "working", {role: "advisor"}), T("ada", "idle", {role: "teacher"}), T("yoda", "working", {role: "coder", meeting: "1"})], {names});
+console.log(L.people.filter((p) => p.agent).map((p) => [p.agent.rawName, !!p.typing, p.lapScreen || "-"].join(":")).sort().join(" "));'
+  [ "$status" -eq 0 ]
+  [ "$output" = "ada:false:dim obi:true:work yoda:false:-" ]
+}
+
+@test "the laptop screen is what a desk screen is for the same state: work, each blocked kind, idle and done" {
+  run crew_js "$HELPERS"'
+const state = (name, role, status) => T(name, status.split("/")[0], {role});
+console.log(["working", "blocked/permission", "blocked/question", "blocked/other", "idle", "done"].map((s) => {
+  const [st, kind] = s.split("/");
+  const ts = [["yoda", "advisor"], ["scofield", "coordinator"]].map(([n, role]) => ({ ...T(n, st, {role}), status: kind ? {state: st, kind} : st }));
+  const L = lay(ts);
+  const desk = L.screens[L.people.find((p) => p.id === "scofield").desk];
+  const lap = L.people.find((p) => p.id === "yoda").lapScreen;
+  return lap + (lap === desk ? "" : "!=" + desk);
+}).join(" "));'
+  [ "$status" -eq 0 ]
+  [ "$output" = "work perm q esc dim dim" ]
+}
+
+@test "as seen, a work screen is lit only while its owner is at rest; a blocked or dim one stays as it is" {
+  run crew_js '
+console.log(["work", "perm", "q", "esc", "dim"].map((s) => crew.screenAtRest(s, true) + "/" + crew.screenAtRest(s, false)).join(" "));'
+  [ "$status" -eq 0 ]
+  [ "$output" = "work/dim perm/perm q/q esc/esc dim/dim" ]
+}
+
+# The two hands of a person at a meeting chair, at both ends of their tap, against the key rows of their own laptop.
+TABLE_HANDS='
+const walk = (n, f) => { f(n); (n.kids || []).forEach((c) => c && c.node && walk(c.node, f)); };
+const k = 4;
+const w = crew.worldFor(["api"]);
+const run = (chair, extra = {}, rest = true, walking = false) => {
+  const p = { id: "sara", key: "sara", name: "sara", role: "teacher", place: "meeting", laptop: true, typing: true, state: "working", x: chair.x, y: chair.y, face: chair.face, ...extra };
+  const els = draw.personEls(p, k, p.face, walking, w, rest);
+  const hands = [], sleeves = [];
+  for (const e of els) walk(e.node, (n) => {
+    if (n.path && n.path.stroke > 0) { const c = n.path.cmds; sleeves.push(c[c.length - 1].slice(1)); }
+    if (n.props.loop && n.props.loop[1].period === 260) {
+      const [axis, l] = n.props.loop;
+      hands.push([l.from, l.to].map((at) => ({ left: n.props.left[0], top: n.props.top[0], [axis]: at })).map((h) => [h.left + 1.6 * k, h.top + 1.6 * k]));
+    }
+  });
+  return { p, hands, sleeves };
+};
+'
+
+@test "at every meeting chair a typing person has two hands tapping on their own laptop's keys, sleeves ending inside them" {
+  run draw_js "$TABLE_HANDS"'
+const chairs = [w.meetSeats.yoda, w.meetSeats.sara, ...w.meetingSpots];
+console.log(chairs.map((chair) => {
+  const { p, hands, sleeves } = run(chair);
+  const keys = draw.laptopShapes(w, { x: p.x, y: p.y, face: p.face, screen: "work" }).filter((s) => s.fill === draw.PAL.laptopKey).slice(0, 3);
+  const box = { x0: Math.min(...keys.map((s) => s.x)), x1: Math.max(...keys.map((s) => s.x + s.w)), y0: Math.min(...keys.map((s) => s.y)), y1: Math.max(...keys.map((s) => s.y + s.h)) };
+  // From the figure box (the person at BOX, BOX, in px) back to floor units.
+  const world = ([x, y]) => [p.x + x / k - draw.BOX, p.y + y / k - draw.BOX];
+  const onKeys = hands.every((ends) => ends.map(world).every(([x, y]) => x >= box.x0 - 1e-6 && x <= box.x1 + 1e-6 && y >= box.y0 - 1e-6 && y <= box.y1 + 1e-6));
+  const moves = hands.every(([a, b]) => Math.hypot(a[0] - b[0], a[1] - b[1]) > 0);
+  // The two hands are on different sides of the keyboard.
+  const apart = hands.length === 2 && Math.hypot(hands[0][0][0] - hands[1][0][0], hands[0][0][1] - hands[1][0][1]) >= 4 * k;
+  const gap = hands.length === 2 && sleeves.length === 2 && hands.every((ends) => { const e = sleeves.reduce((a, c) => (Math.hypot(c[0] - ends[0][0], c[1] - ends[0][1]) < Math.hypot(a[0] - ends[0][0], a[1] - ends[0][1]) ? c : a)); return ends.every(([x, y]) => Math.hypot(e[0] - x, e[1] - y) <= 1.4 * k); });
+  return [chair.face, hands.length, onKeys, moves, apart, gap].join(":");
+}).join(" "));'
+  [ "$status" -eq 0 ]
+  [ "$output" = "e:2:true:true:true:true w:2:true:true:true:true e:2:true:true:true:true w:2:true:true:true:true s:2:true:true:true:true s:2:true:true:true:true n:2:true:true:true:true n:2:true:true:true:true" ]
+}
+
+@test "the hands follow a laptop that slid along the table, and there are none off the seat or on the walk" {
+  run draw_js "$TABLE_HANDS"'
+const mid = (r) => (r.hands[0][0][1] + r.hands[1][0][1]) / 2 / k - draw.BOX;
+const chair = w.meetSeats.sara;
+console.log(+mid(run(chair)).toFixed(2), +mid(run(chair, { lapSlide: -3.4 })).toFixed(2), run(chair, {}, false).hands.length, run(chair, {}, true, true).hands.length, run(chair, { typing: false }).hands.length);'
+  [ "$status" -eq 0 ]
+  [ "$output" = "0 -3.4 0 0 0" ]
 }
 
 @test "at night each lit laptop pools a little work light 3.4 units past the near edge of its deck, and an unlit one none" {
@@ -203,11 +362,11 @@ const pools = (laps) => draw.nightLayers(w, [], laps)[1].ops.filter((o) => o.fil
   const x0 = Math.min(...xs), x1 = Math.max(...xs), y0 = Math.min(...ys), y1 = Math.max(...ys);
   return [r((x0 + x1) / 2 - t.x), r((y0 + y1) / 2 - t.y), r((x1 - x0) / 2), o.fill.slice(7)].join(",");
 }).join(" ");
-console.log(pools([{ x: t.x - 5, y: t.y + 10, face: "e", lit: true }]));
-console.log(pools([{ x: t.x + 45, y: t.y + 10, face: "w", lit: true }]));
-console.log(pools([{ x: t.x + 9, y: t.y - 8, face: "s", lit: true }]));
-console.log(pools([{ x: t.x + 31, y: t.y + 46, face: "n", lit: true }]));
-console.log("[" + pools([{ x: t.x - 5, y: t.y + 10, face: "e", lit: false }]) + "]", draw.nightLayers(w, [])[1].ops.length > 0);'
+console.log(pools([{ x: t.x - 5, y: t.y + 10, face: "e", screen: "work" }]));
+console.log(pools([{ x: t.x + 45, y: t.y + 10, face: "w", screen: "work" }]));
+console.log(pools([{ x: t.x + 9, y: t.y - 8, face: "s", screen: "work" }]));
+console.log(pools([{ x: t.x + 31, y: t.y + 46, face: "n", screen: "work" }]));
+console.log("[" + pools([{ x: t.x - 5, y: t.y + 10, face: "e", screen: "dim" }]) + "]", draw.nightLayers(w, [])[1].ops.length > 0);'
   [ "$status" -eq 0 ]
   [ "${lines[0]}" = "9.3,10,12,0f 9.3,10,8,1a 9.3,10,5,29" ]
   [ "${lines[1]}" = "30.7,10,12,0f 30.7,10,8,1a 30.7,10,5,29" ]
@@ -218,7 +377,7 @@ console.log("[" + pools([{ x: t.x - 5, y: t.y + 10, face: "e", lit: false }]) + 
 
 # Boxes round placed laptops, for the sliding rule. There are only ever two: the advisor's and the teacher's.
 BOXES='
-const box = (w, lap) => { const s = draw.laptopShapes(w, { ...lap, lit: true }); const x0 = Math.min(...s.map((q) => q.x)), y0 = Math.min(...s.map((q) => q.y)); return { x0, y0, x1: Math.max(...s.map((q) => q.x + q.w)), y1: Math.max(...s.map((q) => q.y + q.h)) }; };
+const box = (w, lap) => { const s = draw.laptopShapes(w, { ...lap, screen: "work" }); const x0 = Math.min(...s.map((q) => q.x)), y0 = Math.min(...s.map((q) => q.y)); return { x0, y0, x1: Math.max(...s.map((q) => q.x + q.w)), y1: Math.max(...s.map((q) => q.y + q.h)) }; };
 const over = (a, b) => a.x0 < b.x1 - 1e-6 && b.x0 < a.x1 - 1e-6 && a.y0 < b.y1 - 1e-6 && b.y0 < a.y1 - 1e-6;
 const side = (l) => l.face === "e" || l.face === "w";
 const r = (v) => +v.toFixed(2);
@@ -272,17 +431,28 @@ console.log(raw.map((l) => l.id + ":" + l.face).join(" "), over(was[0], was[1]),
 @test "a side laptop by a top chair slides down, and no side laptop slides further than 6" {
   run draw_js '
 const W = { meetTable: { x: 100, y: 40, w: 40, h: 36 } };
-const slideOf = (top) => +(draw.placeLaptops(W, [{ x: 95, y: 50, face: "e", lit: true }, top])[0].slide || 0).toFixed(2);
+const slideOf = (top) => +(draw.placeLaptops(W, [{ x: 95, y: 50, face: "e", screen: "work" }, top])[0].slide || 0).toFixed(2);
 // A top chair as the office has it (8 from the table), then one close enough that its laptop lies much deeper.
-console.log(slideOf({ x: 109, y: 32, face: "s", lit: true }), slideOf({ x: 109, y: 35, face: "s", lit: true }));'
+console.log(slideOf({ x: 109, y: 32, face: "s", screen: "work" }), slideOf({ x: 109, y: 35, face: "s", screen: "work" }));'
   [ "$status" -eq 0 ]
   [ "$output" = "5.4 6" ]
+}
+
+@test "at night a blocked laptop pools its own screen's colour, as a desk's blocked screen does" {
+  run draw_js '
+const w = crew.worldFor(["api"]), t = w.meetTable;
+console.log(["perm", "q", "esc"].map((screen) => {
+  const ops = draw.nightLayers(w, [], [{ x: t.x - 5, y: t.y + 10, face: "e", screen }])[1].ops;
+  return screen + ":" + ["0f", "1a", "29"].every((a) => ops.some((o) => o.fill === draw.PAL[screen] + a));
+}).join(" "));'
+  [ "$status" -eq 0 ]
+  [ "$output" = "perm:true q:true esc:true" ]
 }
 
 @test "the night pool of a slid laptop slides with it" {
   run draw_js '
 const w = crew.worldFor(["api"]), t = w.meetTable;
-const laps = draw.placeLaptops(w, [{ x: t.x + 45, y: t.y + 26, face: "w", lit: true }, { x: t.x + 31, y: t.y + 46, face: "n", lit: false }]);
+const laps = draw.placeLaptops(w, [{ x: t.x + 45, y: t.y + 26, face: "w", screen: "work" }, { x: t.x + 31, y: t.y + 46, face: "n", screen: "dim" }]);
 const pool = draw.nightLayers(w, [], laps)[1].ops.find((o) => o.fill === draw.PAL.work + "0f");
 const ys = pool.cmds.filter((c) => c.length > 1).map((c) => c[2]);
 const shapes = draw.laptopShapes(w, laps[0]);

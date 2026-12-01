@@ -8,7 +8,7 @@
 // movers that carry a person across the floor. What the API cannot do is listed in office/README.md.
 
 import { div, svg, PathBuilder } from "gpui-kit";
-import { look, hash, shiftOf, anchorOf, isLong } from "./crew.js";
+import { look, hash, shiftOf, anchorOf, isLong, meetLeft } from "./crew.js";
 
 // The prototype's floor palette (its --fl-* and --st-* tokens). The same in light and dark: dark
 // mode darkens the floor with the night shading instead.
@@ -468,25 +468,28 @@ export function floorLayer(world, k, mod = () => "crew-office") {
   g.rr(0, world.entrance.y, 10, world.entrance.h, 2, PAL.runnerEdge); // entrance
   // repo rooms: a pod mat under four desks, plants and shelves
   repos.forEach((r, i) => {
-    mid(r, () => g.rr(r.x0 + 75 - 44, 18, 88, 80, 10, PAL.mats[i % PAL.mats.length]));
+    // A mat 76 wide, so it clears the walls of a room 90 wide.
+    mid(r, () => g.rr(r.x0 + r.w0 / 2 - 38, 18, 76, 80, 10, PAL.mats[i % PAL.mats.length]));
     world.desks.filter((d) => d.room === r.key).forEach((d) => { chairDot(g, d.seat.x, d.seat.y); deskArt(g, d, true); });
-    edge(r, r.x0 + 12, 108, () => plant(g, r.x0 + 12, 108, 5)); edge(r, r.x0 + 138, 12, () => plant(g, r.x0 + 138, 12, 5));
-    if (i % 2 === 0) edge(r, r.x0 + 12, 6, () => shelf(g, r.x0 + 12, 6, 22, 7)); else edge(r, r.x0 + 112, 106, () => shelf(g, r.x0 + 112, 106, 26, 7));
+    const left = r.x0 + 12, right = r.x0 + r.w0 - 12;
+    edge(r, left, 108, () => plant(g, left, 108, 5)); edge(r, right, 12, () => plant(g, right, 12, 5));
+    if (i % 2 === 0) edge(r, left, 6, () => shelf(g, left, 6, 22, 7)); else edge(r, right, 106, () => shelf(g, right - 22, 106, 26, 7));
   });
-  // leads: the same pod as a repo room's, on a rug of its own, 76 wide so it clears the room's walls
-  mid(leads, () => g.rr(leads.x0 + 45 - 38, 18, 76, 80, 10, PAL.matLeads));
+  // leads: the same pod as a repo room's, on a wider rug of its own
+  mid(leads, () => g.rr(leads.x0 + leads.w0 / 2 - 44, 18, 88, 80, 10, PAL.matLeads));
   world.desks.filter((d) => d.room === "leads").forEach((d) => { chairDot(g, d.seat.x, d.seat.y); deskArt(g, d, true); });
-  edge(leads, leads.x0 + 6, 6, () => shelf(g, leads.x0 + 6, 6, 30, 7));
-  edge(leads, leads.x0 + 80, 108, () => plant(g, leads.x0 + 80, 108, 5)); edge(leads, leads.x0 + 8, 108, () => plant(g, leads.x0 + 8, 108, 4));
+  edge(leads, leads.x0 + 12, 6, () => shelf(g, leads.x0 + 12, 6, 30, 7));
+  edge(leads, leads.x0 + 138, 108, () => plant(g, leads.x0 + 138, 108, 5)); edge(leads, leads.x0 + 12, 108, () => plant(g, leads.x0 + 12, 108, 4));
   // meeting room
+  const ml = meetLeft(meet);
   mid(meet, () => {
-    g.rr(meet.x0 + 12, 26, 66, 72, 6, PAL.rugRed); g.rr(meet.x0 + 15, 29, 60, 66, 4, PAL.rugIn);
-    [[20, 50], [20, 66], [70, 50], [70, 66], [34, 32], [56, 32], [34, 86], [56, 86]].forEach(([x, y]) => chairDot(g, meet.x0 + x, y));
+    g.rr(ml + 12, 26, 66, 72, 6, PAL.rugRed); g.rr(ml + 15, 29, 60, 66, 4, PAL.rugIn);
+    [[20, 50], [20, 66], [70, 50], [70, 66], [34, 32], [56, 32], [34, 86], [56, 86]].forEach(([x, y]) => chairDot(g, ml + x, y));
   });
   const mt = world.meetTable;
   g.rr(mt.x, mt.y, mt.w, mt.h, 6, PAL.woodDark);
-  at(meet, 0.5, 0, () => g.rr(meet.x0 + 26, 6, 38, 11, 2, PAL.screen));
-  edge(meet, meet.x0 + 82, 108, () => plant(g, meet.x0 + 82, 108, 4.5));
+  at(meet, 0.5, 0, () => g.rr(ml + 26, 6, 38, 11, 2, PAL.screen));
+  edge(meet, meet.x0 + meet.w0 - 8, 108, () => plant(g, meet.x0 + meet.w0 - 8, 108, 4.5));
   // Matt's desk near the entrance
   const md = world.mattDesk;
   mid(matt, () => { g.rr(8, 240, 50, 36, 6, PAL.sage); g.rr(13, 245, 40, 26, 4, PAL.cream); });
@@ -538,10 +541,12 @@ export function floorLayer(world, k, mod = () => "crew-office") {
 
 const pillW = (text, size) => text.length * size * 0.62 + 12;
 
-const pill = (text, x, y, k, bg, ink, size, center) => {
-  const w = pillW(text, size);
+// `max` (px) cuts a pill whose text needs more: it is then that wide, and its text ends in an ellipsis.
+const pill = (text, x, y, k, bg, ink, size, center, max = Infinity) => {
+  const full = pillW(text, size);
+  const w = Math.min(full, max);
   return div().absolute().left(x * k - (center ? w / 2 : 0)).top(y * k).h(size + 5).px(6).rounded_full().bg(bg)
-    .text_size(size).font_semibold().text_color(ink).whitespace_nowrap().child(text);
+    .text_size(size).font_semibold().text_color(ink).whitespace_nowrap().when(w < full, (el) => el.w(w).truncate()).child(text);
 };
 
 /** The wall screen's line: "1 agent running", "0 agents running", "4 agents running". */
@@ -551,11 +556,15 @@ export function agentsRunning(n) {
 
 const labelSize = (k) => Math.max(8, Math.min(11, 5 * k));
 
-/** A room's name at its top left corner (not a repo's chip or the leads' name): where its pill lies, in floor px. */
+/**
+ * A room's name (not a repo's chip): where its pill lies, in floor px. It is at the room's top left corner, except the
+ * leads room's, which is by its left wall halfway down the pod: the tags of those at the top desks stack upwards from
+ * there and the bottom desks' downwards, so none covers it. It goes down with the pod as that room grows taller.
+ */
 export function roomNameBox(r, k) {
-  const at = { meet: [6, 20], kitchen: [6, 178], lounge: [8, 161.5], matt: [18, 172], pong: [6, 166], rest: [6, 166] };
+  const at = { leads: [6, 55], meet: [6, 20], kitchen: [6, 178], lounge: [8, 161.5], matt: [18, 172], pong: [6, 166], rest: [6, 166] };
   const [dx, dy] = at[r.kind] || [6, 6];
-  const s = shiftOf(r, 0, 0);
+  const s = shiftOf(r, 0, r.kind === "leads" ? 0.5 : 0);
   const size = Math.max(7, labelSize(k) - 1);
   return { x: (r.x0 + dx + s.dx) * k, y: (dy + s.dy) * k, w: pillW(r.label.toUpperCase(), size), h: size + 5, size };
 }
@@ -565,15 +574,10 @@ export function labels(world, k, crewCount) {
   const size = labelSize(k);
   for (const r of world.rooms) {
     if (r.kind === "repo") { // the repo's chip sits under its pod, which is centred in the room
-      out.push(pill(r.label, r.x + r.w / 2, 100 + shiftOf(r).dy, k, PAL.chip, PAL.chipInk, size, true));
+      // A long repo name is cut to its room's width.
+      out.push(pill(r.label, r.x + r.w / 2, 100 + shiftOf(r).dy, k, PAL.chip, PAL.chipInk, size, true, r.w * k - 4));
       continue;
     }
-    if (r.kind === "leads") { // the leads' name is centred over the door, under the pod
-      const h = Math.max(7, size - 1) + 5;
-      out.push(pill(r.label.toUpperCase(), r.x0 + 45 + shiftOf(r).dx, 112 + shiftOf(r).dy - h / 2 / k, k, PAL.label, PAL.labelInk, Math.max(7, size - 1), true));
-      continue;
-    }
-    // Room names stay at the room's top left corner.
     const box = roomNameBox(r, k);
     out.push(pill(r.label.toUpperCase(), box.x / k, box.y / k, k, PAL.label, PAL.labelInk, box.size));
   }
@@ -590,19 +594,23 @@ export function labels(world, k, crewCount) {
 export function wallScreen(world) {
   const meet = world.rooms.find((r) => r.kind === "meet");
   const s = shiftOf(meet, 0.5, 0);
-  return { x: meet.x0 + 26 + s.dx, y: 6 + s.dy, w: 38, h: 11 };
+  return { x: meetLeft(meet) + 26 + s.dx, y: 6 + s.dy, w: 38, h: 11 };
 }
 
 // ---------- the moving parts ----------
 
 const blink = (el) => el.loop("opacity", { from: 0.35, to: 0.95, period: 1000 });
+const blocked = (s) => s === "q" || s === "perm" || s === "esc";
+// A screen strip's colour and its alpha, for a desk's monitor and a meeting-room laptop alike.
+const screenColour = (s) => (s === "work" ? PAL.work : s === "dim" ? PAL.screen : PAL[s]);
+const screenAlpha = (s) => (s === "dim" ? "e6" : "f2");
 /** The lit strip on a desk's monitor. `s` is work, perm, q, esc, dim or off (nothing lit). */
 export function glow(d, s, k) {
   if (s === "off") return [];
-  const col = s === "work" ? PAL.work : s === "dim" ? PAL.screen : PAL[s];
+  const col = screenColour(s);
   const y = d.side === "n" ? d.y + d.h - 6.6 : d.y + 5;
-  const g = new Layer(k, d.cx - 6.5, y, 13, 1.6, s === "dim" ? "e6" : "f2").rr(d.cx - 6.5, y, 13, 1.6, 0.8, col);
-  const out = [s === "q" || s === "perm" || s === "esc" ? blink(g.el()) : g.el()];
+  const g = new Layer(k, d.cx - 6.5, y, 13, 1.6, screenAlpha(s)).rr(d.cx - 6.5, y, 13, 1.6, 0.8, col);
+  const out = [blocked(s) ? blink(g.el()) : g.el()];
   if (s === "work") {
     // The prototype's cursor is a 3 by 0.8 bar in the middle of the strip that steps two units every 240 ms
     // over four places. herdr's native motion has no steps, so it sweeps the same places back and forth
@@ -618,18 +626,22 @@ export function glow(d, s, k) {
  * How far into the table, from the edge in front of them, the deck of someone at (x, y) facing `face` starts: 10.9 from
  * their centre, clear of the status ring, and never less than 0.6.
  */
-function laptopInset(t, { x, y, face }) {
-  const gap = face === "e" ? t.x - x : face === "w" ? x - t.x - t.w : face === "s" ? t.y - y : y - t.y - t.h;
-  return Math.max(0.6, 10.9 - gap);
+function laptopInset(t, at) {
+  return Math.max(0.6, 10.9 - tableGap(t, at));
+}
+
+// From someone at (x, y) facing `face` to the table edge in front of them.
+function tableGap(t, { x, y, face }) {
+  return face === "e" ? t.x - x : face === "w" ? x - t.x - t.w : face === "s" ? t.y - y : y - t.y - t.h;
 }
 
 /**
  * A meeting-room laptop's shapes, in world units and drawing order: open, on the table in front of the chair of a person
  * at (x, y) who faces `face`. From the person outwards: the deck (laptopInset from the edge), with three key rows along the hinge and
- * the trackpad on their side; then the lid, its screen strip towards them as on a desk's monitor. The strip is lit as a desk
- * at work while `lit`, else dim.
+ * the trackpad on their side; then the lid, its screen strip towards them as on a desk's monitor. The strip, the last
+ * shape, shows `screen` (work, perm, q, esc or dim) in a desk screen's colour.
  */
-export function laptopShapes(world, { x, y, face, lit, slide = 0 }) {
+export function laptopShapes(world, { x, y, face, screen, slide = 0 }) {
   const t = world.meetTable;
   const u0 = laptopInset(t, { x, y, face });
   // A box `du` deep, `u` into the table from the edge in front of the person, `dv` along the edge, `v` from their middle.
@@ -643,7 +655,7 @@ export function laptopShapes(world, { x, y, face, lit, slide = 0 }) {
     ...keys,
     box(u0 + 0.5, 1.3, -1.6, 3.2, 0.3, PAL.laptopKey),
     box(u0 + 4.6, 2.2, -4.7, 9.4, 0.7, PAL.monitor),
-    box(u0 + 4.85, 0.8, -3.8, 7.6, 0.4, lit ? PAL.work + "f2" : PAL.screen + "e6"),
+    box(u0 + 4.85, 0.8, -3.8, 7.6, 0.4, screenColour(screen) + screenAlpha(screen)),
   ];
 }
 
@@ -674,13 +686,34 @@ export function placeLaptops(world, laps) {
   });
 }
 
-/** A laptop (laptopShapes) as an element, in a box of its own with the id `id`. */
+/**
+ * A laptop (laptopShapes) as an element, in a box of its own with the id `id`. Its screen moves as a desk screen does:
+ * blinking while blocked, with a cursor sweeping along it at work.
+ */
 export function laptopEl(world, lap, k, id) {
   const shapes = laptopShapes(world, lap);
+  const strip = shapes.at(-1);
   const { x0, y0, x1, y1 } = boundsOf(shapes);
-  const g = new Layer(k, x0, y0, x1 - x0, y1 - y0);
-  for (const s of shapes) g.rr(s.x, s.y, s.w, s.h, s.r, s.fill);
-  return div().id(id).absolute().left(0).top(0).w(0).h(0).child(g.el());
+  const layer = (list) => {
+    const g = new Layer(k, x0, y0, x1 - x0, y1 - y0);
+    for (const s of list) g.rr(s.x, s.y, s.w, s.h, s.r, s.fill);
+    return g.el();
+  };
+  const screen = layer([strip]);
+  const out = [layer(shapes.slice(0, -1)), blocked(lap.screen) ? blink(screen) : screen];
+  if (lap.screen === "work") {
+    // The desk screen's cursor (see glow), in the same proportions along this shorter strip, which runs down the table
+    // at a side chair.
+    const down = strip.h > strip.w;
+    const long = down ? strip.h : strip.w, short = down ? strip.w : strip.h;
+    const axis = down ? "top" : "left";
+    const from = (down ? strip.y : strip.x) + (long * 1.5) / 13;
+    const size = { w: down ? short / 2 : (long * 3) / 13, h: down ? (long * 3) / 13 : short / 2 };
+    out.push(div().absolute().left((down ? strip.x + short / 4 : from) * k).top((down ? from : strip.y + short / 4) * k)
+      .w(size.w * k).h(size.h * k).bg(PAL.screenInk + "e6")
+      .loop(axis, { from: from * k, to: (from + (long * 6) / 13) * k, period: 1440, easing: "linear" }));
+  }
+  return div().id(id).absolute().left(0).top(0).w(0).h(0).children(out);
 }
 
 /** The ping-pong ball: a rally across the table while two people play, else resting in the middle. */
@@ -759,19 +792,31 @@ export function personEls(p, k, face, walking, world, rest = false) {
   const side = face === "e" ? 1 : face === "w" ? -1 : 0;
   const hands = [];
   if (TYPING(p, rest) && !walking) {
-    // Both hands on the keyboard of this person's own desk, tapping in turn.
-    const d = p.id === "matt" ? world.mattDesk : world.desks.find((q) => q.key === p.desk);
-    const kbY = !d ? y : p.id === "matt" ? d.y + 11.2 : d.side === "n" ? d.y + 4.2 : d.y + d.h - 3.8;
-    const reach = d ? Math.abs(kbY - p.y) : 4.6;
-    const hl = { x: x - 2.6, y: y + fy * reach }, hr = { x: x + 2.6, y: y + fy * (reach - 0.7) };
+    // Both hands on the keyboard in front of this person (their own desk's, or their laptop's at the meeting table),
+    // tapping in turn. The table's side chairs face east or west, so "ahead" runs along x there.
+    const across = side !== 0;
+    const ahead = face === "n" || face === "w" ? -1 : 1;
+    // A point `f` ahead of the person and `l` to the side of their middle.
+    const at = (f, l) => (across ? [x + ahead * f, y + l] : [x + l, y + ahead * f]);
+    let reach = 4.6, slide = 0;
+    if (p.laptop) {
+      // The middle of the laptop's key rows, 3.4 in from the near edge of its deck, wherever it has slid to.
+      reach = tableGap(world.meetTable, p) + laptopInset(world.meetTable, p) + 3.4;
+      slide = p.lapSlide || 0;
+    } else {
+      const d = p.id === "matt" ? world.mattDesk : world.desks.find((q) => q.key === p.desk);
+      if (d) reach = Math.abs((p.id === "matt" ? d.y + 11.2 : d.side === "n" ? d.y + 4.2 : d.y + d.h - 3.8) - p.y);
+    }
     // Each sleeve runs to the hand's nearest place in its tap, so the hand covers its end at every moment of the tap.
-    const near = y + fy * (reach - 0.7);
-    under.line(x - 4.2, y + fy * 1.5, hl.x, near, shirt, 1.8);
-    under.line(x + 4.2, y + fy * 1.5, hr.x, near, shirt, 1.8);
-    for (const [h, other] of [[hl, hr.y], [hr, hl.y]]) {
+    const near = reach - 0.7;
+    for (const l of [-1, 1]) under.line(...at(1.5, l * 4.2), ...at(near, l * 2.6 + slide), shirt, 1.8);
+    for (const [from, to, l] of [[reach, near, -2.6], [near, reach, 2.6]]) {
+      const [hx, hy] = at(from, l + slide);
+      const [tx, ty] = at(to, l + slide);
       const hand = new Layer(k, 0, 0, 3.2, 3.2, a).circ(1.6, 1.6, 1.4, skin);
-      hands.push(hand.el().left((h.x - 1.6) * k).top((h.y - 1.6) * k)
-        .loop("top", { from: (h.y - 1.6) * k, to: (other - 1.6) * k, period: 260, easing: "linear" }));
+      const [axis, a0, a1] = across ? ["left", hx, tx] : ["top", hy, ty];
+      hands.push(hand.el().left((hx - 1.6) * k).top((hy - 1.6) * k)
+        .loop(axis, { from: (a0 - 1.6) * k, to: (a1 - 1.6) * k, period: 260, easing: "linear" }));
     }
   }
   if (walking) {
@@ -942,13 +987,13 @@ export function nightLayers(world, lit, laptops = []) {
     const y = d.side === "n" ? d.y + d.h - 6 : d.y + 6;
     [[22, "10"], [16, "18"], [11, "24"], [6, "34"]].forEach(([r, al]) => pools.circ(d.cx, y, r, col + al));
   }
-  for (const lap of laptops.filter((l) => l.lit)) {
+  for (const lap of laptops.filter((l) => l.screen !== "dim")) {
     // Centred 3.4 units past the near edge of the deck.
     const t = world.meetTable;
     const u = laptopInset(t, lap) + 3.4;
     const cx = lap.face === "e" ? t.x + u : lap.face === "w" ? t.x + t.w - u : lap.x;
     const cy = lap.face === "s" ? t.y + u : lap.face === "n" ? t.y + t.h - u : lap.y + (lap.slide || 0);
-    [[12, "0f"], [8, "1a"], [5, "29"]].forEach(([r, al]) => pools.circ(cx, cy, r, PAL.work + al));
+    [[12, "0f"], [8, "1a"], [5, "29"]].forEach(([r, al]) => pools.circ(cx, cy, r, screenColour(lap.screen) + al));
   }
   const ws = wallScreen(world);
   [[18, "0c"], [12, "18"], [7, "28"]].forEach(([r, al]) => pools.circ(ws.x + 19, ws.y + 5, r, PAL.screenInk + al));
