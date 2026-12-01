@@ -75,7 +75,7 @@ SH
 
 @test "the name alone waits for the message that follows the chime" {
   heard "Scofield." "Is the build green?"
-  plan "say 1 1" "quiet 2.5" "say 2 1.5" "quiet 2"
+  plan "say 1 1" "quiet 1.5" "wait chime" "quiet 1" "say 2 1.5" "quiet 2"
   listen_through
   diff <(calls) <(printf '%s\n' 'chime|play' 'say|--queue|scofield|🎙 Is the build green?|from=' 'speak|loh|sent to Scofield')
 }
@@ -89,7 +89,7 @@ SH
 
 @test "a noise with no words after the name does not use up the wait for the message" {
   heard "Scofield." "" "Is the build green?"
-  plan "say 1 1" "quiet 2.5" "say 2 0.3" "quiet 2" "say 3 1.5" "quiet 2"
+  plan "say 1 1" "quiet 1.5" "wait chime" "quiet 1" "say 2 0.3" "quiet 2" "say 3 1.5" "quiet 2"
   listen_through
   [ "$(sent)" = 'say|--queue|scofield|🎙 Is the build green?|from=' ]
   ! calls | grep -q "didn't catch"
@@ -151,7 +151,7 @@ PY
 
 @test "cancel after the chime, in its own breath, drops the message" {
   heard "Scofield." "Cancel."
-  plan "say 1 1" "quiet 2.5" "say 2 0.6" "quiet 9"
+  plan "say 1 1" "quiet 1.5" "wait chime" "quiet 1" "say 2 0.6" "quiet 9"
   listen_through
   [ "$(calls)" = 'chime|play' ]
 }
@@ -222,7 +222,7 @@ ignored() {
 @test "names are matched the way the transcriber tends to spell them" {
   live mahone sheba sara maya opemipo
   matches "Schofield, hello." scofield
-  matches "Scofeld hello." scofield
+  matches "Scofeld, hello." scofield
   matches "Sco field, hello." scofield
   matches "SCOFIELD! hello." scofield
   matches "Sukre, hello." sucre
@@ -248,6 +248,18 @@ ignored() {
   ignored "Scaffold the project."
   ignored "Scofield's plan was fine."
   ignored "Okay, Amy, hello."
+}
+
+@test "a spelling that is only close needs the pause after it: ordinary sentences do not wake" {
+  live mahone maya
+  ignored "Scoffed at the idea."
+  ignored "Scofeld said so."
+  ignored "Malone was there."
+  ignored "Mahoney called."
+  ignored "Sacre bleu!"
+  ignored "Meyer lemons are sour."
+  matches "Mahon, hello." mahone
+  matches "Malone, hello." mahone
 }
 
 @test ".loh/wake-names adds the spellings of Matt's own voice" {
@@ -315,6 +327,41 @@ ignored() {
   [ -z "$(calls)" ]
 }
 
+@test "a reply that itself says a name and stop does not stop itself" {
+  heard "Amy, stop."
+  plan "speaking scofield When it hangs, tell Amy stop." "say 1 1" "quiet 2" "hush"
+  listen_through
+  [ -z "$(calls)" ]
+}
+
+@test "a reply that does not say it can still be stopped" {
+  heard "Amy, stop."
+  plan "speaking scofield Amy approved it, so I will stop here." "say 1 1" "quiet 2" "hush"
+  listen_through
+  [ "$(calls)" = 'speak|stop' ]
+}
+
+@test "the chime coming back through the mic is not taken for the message" {
+  heard "Scofield." "Thank you."
+  plan "say 1 1" "quiet 1.5" "wait chime" "say 2 0.4" "quiet 9"
+  listen_through
+  diff <(calls) <(printf '%s\n' 'chime|play' "speak|loh|didn't catch that")
+}
+
+@test "while loh listen is starting or stopping, its lock is left alone and nothing is sent" {
+  heard "Amy, hello."
+  plan "listen-command" "quiet 0.5" "say 1 1.5" "quiet 2"
+  listen_through
+  [ -z "$(calls)" ]
+}
+
+@test "a recording that ended and was never collected does not deafen the mic" {
+  heard "Amy, hello."
+  plan "stale-recording" "quiet 2" "say 1 1.5" "quiet 2"
+  listen_through
+  [ -n "$(sent)" ]
+}
+
 @test "a speaking file left by a player that died does not deafen the mic" {
   heard "Amy, hello."
   plan "stale-speaking scofield" "quiet 1" "say 1 1.5" "quiet 2"
@@ -362,7 +409,7 @@ no_marks() { [ ! -e "$WS/.loh/listening" ] && [ -z "$(ls "$WS/.loh/thinking" 2>/
 @test "the listening mark stays while the message after the name alone is awaited" {
   mark_log
   heard "Amy." "Hello."
-  plan "say 1 1" "quiet 2.5" look "say 2 1.5" "quiet 2"
+  plan "say 1 1" "quiet 1.5" "wait chime" "quiet 1" look "say 2 1.5" "quiet 2"
   listen_through
   grep -qx 'look L=amy T=' "$D/marks.log"
 }
@@ -511,6 +558,16 @@ setting() { loh_v wake-word status; }
   [ "$stderr" = no-engine ]
   [ "$(setting)" = off ]
   [ ! -e "$D/record.log" ]
+}
+
+@test "on with a detector that loads but cannot run says no-engine, not that it listens" {
+  : >"$D/vad-fails"
+  plan hold
+  run --separate-stderr loh_v wake-word on
+  [ "$status" -eq 1 ]
+  [ "$stderr" = no-engine ]
+  [ "$(setting)" = off ]
+  not_listening
 }
 
 @test "on with no whisper-ctranslate2 says no-engine" {

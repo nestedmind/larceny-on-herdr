@@ -112,6 +112,17 @@ SH
   [ "$(cat "$D/order.log")" = "amy|sara" ]
 }
 
+@test "while a voice plays, speak/current.txt holds what it says, and is gone after" {
+  fake pw-play <<'SH'
+cat "$WS/.loh/speak/current.txt" >>"$D/order.log"
+printf 'end|x\n' >>"$D/play.log"
+SH
+  loh_v speak amy "Tell Sucre, stop."
+  all_done 1
+  [ "$(cat "$D/order.log")" = "Tell Sucre, stop." ]
+  [ ! -e "$WS/.loh/speak/current.txt" ]
+}
+
 @test "a voice does not take down the mark of a message still waiting for its reply" {
   think amy 123
   loh_v speak amy "an earlier reply"

@@ -41,6 +41,8 @@ class Engine:
             raise RuntimeError("no model")
 
     def speech_prob(self, frame):
+        if os.path.exists(D + "/vad-fails"):
+            raise RuntimeError("the detector's inputs changed")
         return 1.0 if array.array("h", frame)[0] else 0.0
 
     def transcribe(self, pcm, hotwords="", final=False):
@@ -100,9 +102,28 @@ for line in plan:
         # What the listener has been given is read before the state changes.
         time.sleep(0.5)
         if word[0] == "speaking":
+            # speaking <name> [<the text being read>]
             hold(WS + "/.loh/speak/worker.lock")
+            if len(word) > 2:
+                with open(WS + "/.loh/speak/current.txt", "w") as f:
+                    f.write(line.split(None, 2)[2] + "\n")
             with open(WS + "/.loh/speaking", "w") as f:
                 f.write(word[1] + "\n")
+        elif word[0] == "wait":
+            # Until loh has been called with this word, as Matt waits for the chime.
+            for _ in range(200):
+                if os.path.exists(D + "/calls.log") and word[1] in open(D + "/calls.log").read():
+                    break
+                time.sleep(0.05)
+            time.sleep(0.2)
+        elif word[0] == "listen-command":
+            # `loh listen` is starting or stopping: it holds its own lock.
+            hold(WS + "/.loh/listen/lock")
+            open(WS + "/.loh/listen/rec.pid", "w").close()
+        elif word[0] == "stale-recording":
+            os.makedirs(WS + "/.loh/listen", exist_ok=True)
+            for name in ("rec.pid", "rec.lock"):
+                open(WS + "/.loh/listen/" + name, "w").close()
         elif word[0] == "stale-speaking":
             os.makedirs(WS + "/.loh/speak", exist_ok=True)
             with open(WS + "/.loh/speaking", "w") as f:

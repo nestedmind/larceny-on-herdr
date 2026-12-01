@@ -144,11 +144,13 @@ play() {
     model="$(voice_model "$(voice_of "$root" "$name" | cut -d' ' -f2)")"
     # A voice that cannot be made or played is skipped; the queue goes on.
     if printf '%s\n' "$text" | piper -m "$model" -f "$wav" >/dev/null 2>&1 8>&-; then
+      # What it says, for the wake word: a reply must not stop itself.
+      printf '%s\n' "$text" >"$dir/current.txt"
       printf '%s\n' "$name" >"$root/.loh/speaking"
       # After the speaking mark is up, so the office always has one of the two.
       thinking_read "$root" "$name"
       pw-play "$wav" >/dev/null 2>&1 8>&- || true
-      rm -f "$root/.loh/speaking"
+      rm -f "$root/.loh/speaking" "$dir/current.txt"
     else
       thinking_read "$root" "$name"
     fi
@@ -173,7 +175,7 @@ stop_all() {
       fi
     fi
   fi
-  rm -f "$root/.loh/speaking" "$dir/current.wav"
+  rm -f "$root/.loh/speaking" "$dir/current.wav" "$dir/current.txt"
   # The replies that were waiting to be read never will be.
   local mark
   for mark in "$root"/.loh/thinking/*; do
