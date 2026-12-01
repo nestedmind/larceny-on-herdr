@@ -77,17 +77,23 @@ export const ROUTE = { id: "mahone", from: { room: "kitchen", spot: 0 }, to: { d
 // The floor's edge is one of these: the office keeps a tag 2 px inside it and the prototype 2 units, so a tag held there
 // is off by 2k - 2 px at k px a unit. In six-repos (k 2.159) that is the whole 2.32 px for Sara's: her chair in the
 // 90-wide meeting room puts her tag at the office's inset (in a 150-wide plan it stopped 1.12 px past the prototype's).
-const known = (kase, list) => list.map(([id, field, off]) => ({ case: kase, check: "tags", id, field, off, ticket: "#29" }));
+// #206: the room signs hang at the top of each top-row room, and the office keeps a tag above someone at a top desk under its
+// room's sign (1 px clear of it). Where two such tags overlap, the second cannot stack above the first as the prototype does,
+// so it moves beside it: Maya's, beside Opemipo's in the leads room.
+const known = (kase, list, ticket = "#29") => list.map(([id, field, off]) => ({ case: kase, check: "tags", id, field, off, ticket }));
 export const KNOWN = [
-  ...known("two-repos-native", [["x:t15", "x", 2],["x:t17", "x", 2], ["x:t10", "y", 17.03], ["x:t11", "y", 57.03], ["x:t17", "y", 29.01], ["x:t13", "y", 97.03], ["dog", "y", 3]]),
+  ...known("two-repos-native", [["x:t15", "x", 2], ["x:t17", "x", 2], ["x:t10", "y", 17.03], ["x:t11", "y", 57.03], ["x:t17", "y", 29.01], ["x:t13", "y", 97.03], ["dog", "y", 3]]),
+  ...known("two-repos-native", [["maya", "x", 41.01], ["maya", "y", 2.99]], "#206"),
   ...known("two-repos-16x9", [["x:t13", "y", 1.29]]),
+  ...known("two-repos-16x9", [["maya", "x", 25.8], ["maya", "y", 13.65]], "#206"),
   ...known("two-repos-narrow", [["x:t10", "y", 1.11], ["x:t11", "y", 1.48], ["x:t17", "y", 1.11], ["x:t13", "y", 35.21]]),
   ...known("six-repos", [["sara", "x", 2.32], ["x:t11", "y", 9.67], ["x:t13", "y", 49.67]]),
   // The seating cases: the same tag stacking and clamping differences, in the rooms they stand in.
   ...known("seated-after-turn", [["dog", "y", 3]]),
+  ...known("seated-after-turn", [["maya", "x", 41.01], ["maya", "y", 2.99]], "#206"),
   ...known("idle-3-minutes", [["sara", "y", -9.99], ["mahone", "y", -29.2], ["sheba", "y", -29.4], ["x:t6", "y", -45.6], ["amy", "y", -18.81], ["dog", "y", 3]]),
   ...known("waiting-on-review", [["dog", "y", 3]]),
   ...known("ping-pong-after-15s", [["amy", "y", -37.01], ["whip", "y", -4.81], ["dog", "y", 3]]),
   ...known("escalated-to-matt", [["dog", "y", 3]]),
-  ...known("rest-room-and-away", [["matt", "y", 17.8],["scofield", "y", -18.4], ["maya", "y", -18.6], ["dog", "y", 3]]),
+  ...known("rest-room-and-away", [["matt", "y", 17.8], ["scofield", "y", -18.4], ["maya", "y", -18.6], ["dog", "y", 3]]),
 ];

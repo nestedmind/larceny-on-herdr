@@ -1482,7 +1482,7 @@ export function layoutCrew(crew, repoList = [], aspect = 0, opts = {}) {
 /**
  * Lay name tags out top to bottom. Each item is {id, x, y, w, h, up} in pixels (x, y the top left).
  * A tag that would cover one already placed moves clear of it: down, or up when it sits above its person.
- * An item with `bounds` {top, left, right, floor} (the highest y it may take, and the range of its x) must also stay off
+ * An item with `bounds` {top, left, right, floor} (the highest y it may take, which no place it ends in is above, and the range of its x) must also stay off
  * `blocks` ({x, y, w, h, soft}): if moving up would pass `top`, or it would end on a block, it goes to the free place
  * nearest the one it wanted, beside what is in the way, at its own height or at `top`. A `soft` block is kept off only
  * where such a place leaves it clear; where none does, the tag may lie on it. The x leaves its range, for the wider one
@@ -1509,13 +1509,13 @@ export function stackTags(items, blocks = []) {
       // A place within `range` clear of `list`: where stacking put it if that will do, else the nearest one beside something.
       const clearOf = (list, range) => {
         const want = within(range);
-        if (!(stacked !== t.y && stacked < b.top) && !under(want, Math.max(stacked, b.top), list)) return { x: want, y: stacked };
+        if (!(stacked !== t.y && stacked < b.top) && !under(want, Math.max(stacked, b.top), list)) return { x: want, y: Math.max(stacked, b.top) };
         const xs = [want, ...list.flatMap((p) => [p.x - t.w - 1, p.x + p.w + 1])].filter((v) => v >= range.left && v <= range.right);
         const free = [own, b.top].flatMap((fy) => xs.filter((fx) => !under(fx, fy, list)).map((fx) => ({ x: fx, y: fy, far: Math.abs(fx - want) + Math.abs(fy - own) })));
         return free.sort((p, q) => p.far - q.far)[0];
       };
       const all = [...placed, ...blocks], firm = [...placed, ...blocks.filter((k) => !k.soft)];
-      ({ x, y } = clearOf(all, b) || clearOf(firm, b) || (b.floor && clearOf(firm, b.floor)) || { x: within(b), y: stacked });
+      ({ x, y } = clearOf(all, b) || clearOf(firm, b) || (b.floor && clearOf(firm, b.floor)) || { x: within(b), y: Math.max(stacked, b.top) });
     }
     placed.push({ x, y, w: t.w, h: t.h });
     out.set(t.id, y);

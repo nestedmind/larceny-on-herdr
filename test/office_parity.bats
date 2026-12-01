@@ -266,12 +266,22 @@ use_fakes() {
   [[ "$output" == *" y: office"* ]]
 }
 
-@test "the known differences are exactly the ones listed (#29): 7, 1, 4 and 3 in the four cases, and 1, 6, 1, 3, 1 and 4 in the six seating cases" {
+@test "the known differences are exactly the ones listed (#29 and #206): 9, 3, 4 and 3 in the four cases, and 3, 6, 1, 3, 1 and 4 in the six seating cases" {
   run node "$TOOL/run.mjs"
   [ "$status" -eq 0 ]
-  [[ "$output" == *"two-repos-native"*"7 known"* && "$output" == *"two-repos-16x9"*"1 known"* ]]
+  [[ "$output" == *"two-repos-native"*"9 known"* && "$output" == *"two-repos-16x9"*"3 known"* ]]
   [[ "$output" == *"two-repos-narrow"*"4 known"* && "$output" == *"six-repos"*"3 known"* ]]
   [ "$(grep -c 'known (#29)' <<< "$output")" -eq 31 ]
+  [ "$(grep -c 'known (#206)' <<< "$output")" -eq 6 ]
+}
+
+@test "a tag above someone at a top desk that rises over its room's sign is reported" {
+  copy_mod
+  sed -i 's/const under = sign ? sign.y + sign.h + 1 : 0;/const under = u(2);/' "$MOD/main.js"
+  grep -q 'const under = u(2);' "$MOD/main.js"
+  run node "$TOOL/run.mjs" --mod "$MOD" --case two-repos-native
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"sucre y: office"* ]]
 }
 
 # The tool in a temp dir, so a test can change its list of known differences.

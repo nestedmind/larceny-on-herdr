@@ -1952,7 +1952,7 @@ console.log(before, out.join(" "));'
   [ "$output" = "- laptop-yoda true laptop-yoda false true - false - true - false laptop-yoda true" ]
 }
 
-@test "a top-row meeting laptop is clear of its owner's name tag at scale 1 and larger, and the tag goes below again on the walk" {
+@test "a top-row meeting laptop is clear of its owner's name tag at scale 1.5 and larger, and the tag goes below again on the walk" {
   run office_js '
 const crew = await import("./crew.mjs");
 terms().push({ address: "tsara", name: "sara", state: "live", agent: "claude", status: "working", labels: { crew: "sandbox", role: "teacher", meeting: "1", task: "api#190" } });
@@ -1970,7 +1970,8 @@ const at = (w, h) => {
   const apart = x1 <= l.x0 || l.x1 <= x0 || y1 <= l.y0 || l.y1 <= y0;
   return [+k.toFixed(2), p.face, y0 >= 0, y0 < p.y * k, apart].join(" ");
 };
-console.log(at(496, 304));
+// (Below that the room is too short for a tag between the sign and the laptop: the sign wins, see #206.)
+console.log(at(800, 480));
 console.log(at(1990, 1000));
 // Called away: while she walks the tag travels below her.
 const sara = terms().find((t) => t.name === "sara");
@@ -1980,7 +1981,7 @@ render(); later(3000); render(); later(100); const walk = render();
 console.log(office.walks.get("sara").legs.length > 0, find(walk, "tag-tsara").props.top[0] > 0);'
   [ "$status" -eq 0 ]
   # scale, which way she faces, the tag on the floor, the tag above her, the tag and the laptop apart
-  [ "${lines[0]}" = "1 s true true true" ]
+  [ "${lines[0]}" = "1.61 s true true true" ]
   [ "${lines[1]}" = "3.42 s true true true" ]
   [ "${lines[2]}" = "true true" ]
 }
@@ -2046,8 +2047,8 @@ const check = (terminals, w, h) => {
   globalThis.TERMS = terminals; fresh(); office.size = { width: w, height: h };
   let root; for (let i = 0; i < 60; i++) { later(3000); root = render(); timers.filter((t) => !t.cancelled).forEach((t) => { t.cancelled = true; t.fn({ notify() {} }); }); }
   const L = office.layoutNow, k = crew.fitScale(office.size, L).k, meet = L.rooms.find((r) => r.kind === "meet");
-  // The screen as the floor draws it: 38 by 11, 26 into the room and 6 down, in the middle of however wide the room has grown.
-  const sx = (crew.meetLeft(meet) + 26 + meet.sx + meet.gw / 2) * k, screen ={ x0: sx, y0: (6 + meet.sy) * k, x1: sx + 38 * k, y1: (17 + meet.sy) * k };
+  // The screen as the floor draws it: 38 by 10, 26 into the room and 17 down (under the sign), in the middle of however wide the room has grown.
+  const sx = (crew.meetLeft(meet) + 26 + meet.sx + meet.gw / 2) * k, screen ={ x0: sx, y0: (17 + meet.sy) * k, x1: sx + 38 * k, y1: (27 + meet.sy) * k };
   const ups = L.people.filter((p) => p.place === "meeting" && p.face === "s").map((p) => {
     const n = find(root, p.agent ? "tag-" + p.agent.address : "tag-" + p.id);
     const x0 = p.x * k + n.props.left[0], y0 = p.y * k + n.props.top[0];
@@ -2260,16 +2261,17 @@ console.log(seen, bad.join(" ") || "clear");'
   [ "$output" = "32 clear" ]
 }
 
-@test "a long repo name's chip stays inside its room, cut short where the room is too narrow, and a short one is drawn whole" {
+@test "a long repo name's sign stays inside its room, cut short where the room is too narrow, and a short one is drawn whole" {
   run office_js "$LABELS"'
 const bad = [];
 let cut = 0, whole = 0;
 const names = [["larceny-on-herdr"], ["larceny-on-herdr", "web"], ["larceny-on-herdr", "web", "app"], ["larceny-on-herdr", "web", "app", "docs", "infra"]];
 each(names, () => [T("scofield", "coordinator", "")], (root, L, k, at) => {
   for (const r of L.rooms.filter((q) => q.kind === "repo")) {
-    const n = all(root.node).find((q) => q.kids.includes(r.label));
-    const pill = pillBox(n, r.label);
-    if (pill.x0 < r.x * k || pill.x1 > (r.x + r.w) * k + 0.01) bad.push(at + ":" + r.label + ":outside");
+    const text = r.label.toUpperCase();
+    const n = all(root.node).find((q) => q.kids.includes(text));
+    const pill = pillBox(n, text);
+    if (pill.x0 < r.x * k - 0.01 || pill.x1 > (r.x + r.w) * k + 0.01) bad.push(at + ":" + r.label + ":outside");
     if (Math.abs((pill.x0 + pill.x1) / 2 - (r.x + r.w / 2) * k) > 0.01) bad.push(at + ":" + r.label + ":off-centre");
     if (n.props.w) { cut++; if (!("truncate" in n.props)) bad.push(at + ":" + r.label + ":not-truncated"); if (r.label === "web") bad.push(at + ":web:cut"); } else whole++;
   }
@@ -2277,6 +2279,97 @@ each(names, () => [T("scofield", "coordinator", "")], (root, L, k, at) => {
 console.log(cut > 0, whole > 0, bad.join(" ") || "inside");'
   [ "$status" -eq 0 ]
   [ "$output" = "true true inside" ]
+}
+
+# ---------- the room names as signs (#206) ----------
+
+@test "with 1, 2, 3 and 5 repos on a narrow and a wide pane, the leads, meeting and every repo room's name is a sign centred at its top and inside it, and no repo chip is left" {
+  run office_js "$LABELS"'
+const bad = [];
+let seen = 0;
+each([["api"], ["api", "web"], ["api", "web", "app"], ["api", "web", "app", "docs", "infra"]], () => [T("scofield", "coordinator", "")], (root, L, k, at) => {
+  const top = [...L.rooms.filter((r) => r.kind === "repo"), ...["leads", "meet"].map((kind) => L.rooms.find((r) => r.kind === kind))];
+  const ys = new Set();
+  for (const r of top) {
+    const text = (r.kind === "meet" ? "meeting" : r.label).toUpperCase();
+    const found = all(root.node).filter((q) => q.kids.includes(text));
+    // One sign per room, and nothing is left of the chip that used to say the repo under its pod.
+    if (found.length !== 1) bad.push(at + ":" + r.key + ":" + found.length + "-signs");
+    if (all(root.node).some((q) => q.kids.includes(r.label) && r.label !== text)) bad.push(at + ":" + r.key + ":chip");
+    if (!found.length) continue;
+    const pill = pillBox(found[0], text);
+    ys.add(pill.y0.toFixed(2));
+    if (Math.abs((pill.x0 + pill.x1) / 2 - (r.x + r.w / 2) * k) > 0.01) bad.push(at + ":" + r.key + ":off-centre");
+    if (pill.x0 < r.x * k - 0.01 || pill.x1 > (r.x + r.w) * k + 0.01 || pill.y0 < 0 || pill.y1 > r.h * k) bad.push(at + ":" + r.key + ":outside");
+    // At the top: in the wall'"'"'s own band, 3 units down, so nothing under it is crowded.
+    if (Math.abs(pill.y0 - 3 * k) > 0.01) bad.push(at + ":" + r.key + ":not-at-top");
+    seen++;
+  }
+  if (ys.size !== 1) bad.push(at + ":signs-at-different-heights");
+});
+console.log(seen, bad.join(" ") || "centred");'
+  [ "$status" -eq 0 ]
+  [ "$output" = "$((4 * (1 + 2 + 3 + 5 + 4 * 2))) centred" ]
+}
+
+# Every tag as drawn against every top-row sign, for the crews below. A tag is as tall as its lines and a chip 17.
+SIGNS='
+const tagBoxes = (root, L, k) => L.people.map((p) => {
+  const n = find(root, p.agent ? "tag-" + p.agent.address : "tag-" + p.id);
+  if (!n) return null;
+  const a = p.agent;
+  const tw = a ? n.props.w[0] : (p.name.length + (p.running || p.id === "matt" || p.id === "dog" ? 0 : 9)) * 6.4 + 26;
+  const th = a ? 4 + 13 + 11 + (a.repo || a.pr || a.round ? 11 : 0) + (a.withMatt ? 13 : 0) : 17;
+  const x0 = p.x * k + n.props.left[0], y0 = p.y * k + n.props.top[0];
+  return { id: p.id, place: p.place, x0, y0, x1: x0 + tw, y1: y0 + th };
+}).filter(Boolean);
+const signBoxes = (root, L) => [...L.rooms.filter((r) => r.kind === "repo"), ...["leads", "meet"].map((kind) => L.rooms.find((r) => r.kind === kind))].map((r) => {
+  const text = (r.kind === "meet" ? "meeting" : r.label).toUpperCase();
+  return { id: r.key, ...pillBox(all(root.node).find((q) => q.kids.includes(text)), text) };
+});
+'
+
+@test "with everyone seated at the top desks, no tag covers a sign, and each stays inside its room" {
+  run office_js "$LABELS$SIGNS"'
+const bad = [];
+let seen = 0, tags = 0;
+const crewOf = (repos) => [...["scofield", "amy", "maya", "opemipo"].map((n) => T(n, n === "scofield" ? "coordinator" : n === "amy" ? "reviewer" : "", "")),
+  ...repos.flatMap((r, i) => [0, 1, 2, 3].map((n) => T("zed" + i + n, "coder", r)))];
+each([["api"], ["api", "web"], ["api", "web", "app"], ["api", "web", "app", "docs", "infra"]], crewOf, (root, L, k, at) => {
+  const signs = signBoxes(root, L), boxes = tagBoxes(root, L, k);
+  for (const a of boxes.filter((b) => b.place === "desk")) {
+    tags++;
+    for (const s of signs) if (over(a, s)) bad.push(at + ":" + a.id + ":sign-" + s.id);
+    const p = L.people.find((q) => q.id === a.id), room = L.rooms.find((r) => r.key === L.desks.find((d) => d.key === p.desk).room);
+    if (a.x0 < room.x * k - 0.01 || a.x1 > (room.x + room.w) * k + 0.01) bad.push(at + ":" + a.id + ":outside");
+  }
+  seen++;
+});
+console.log(seen, tags > 0, bad.join(" ") || "clear");'
+  [ "$status" -eq 0 ]
+  [ "$output" = "16 true clear" ]
+}
+
+@test "with everyone seated at the top meeting chairs, no tag covers the meeting sign, and each stays on the floor" {
+  run office_js "$LABELS$SIGNS"'
+const bad = [];
+let seen = 0, ups = 0;
+const M = { meeting: "1" };
+const crewOf = (repos) => [T("scofield", "coordinator", "", { ...M, matt: "out" }), ...["amy", "sheba", "sucre", "whip"].map((n) => T(n, n === "amy" ? "reviewer" : "coder", "", M)),
+  T("yoda", "advisor", "", M), T("sara", "teacher", "", M), ...repos.map((r, i) => T("zed" + i, "coder", r))];
+each([["api"], ["api", "web"], ["api", "web", "app"], ["api", "web", "app", "docs", "infra"]], crewOf, (root, L, k, at) => {
+  const signs = signBoxes(root, L), boxes = tagBoxes(root, L, k);
+  for (const a of boxes.filter((b) => b.place === "meeting")) {
+    const p = L.people.find((q) => q.id === a.id);
+    if (p.face === "s") ups++;
+    for (const s of signs) if (over(a, s)) bad.push(at + ":" + a.id + ":sign-" + s.id);
+    if (a.x0 < -0.01 || a.x1 > L.W * k + 0.01 || a.y0 < -0.01) bad.push(at + ":" + a.id + ":off-floor");
+  }
+  seen++;
+});
+console.log(seen, ups > 0, bad.join(" ") || "clear");'
+  [ "$status" -eq 0 ]
+  [ "$output" = "16 true clear" ]
 }
 
 # ---- voice: Read aloud, the speaking mark and the Voices screen (ticket #180) ----
