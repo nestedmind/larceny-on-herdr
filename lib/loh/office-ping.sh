@@ -68,6 +68,12 @@ wake="$(wake_state "$root")"
 # The marks of a message said by wake word: "listening <name>" while it is
 # heard, and "thinking <name>" for each agent that has one to answer.
 [[ -z "$listening" ]] || printf 'listening %s\n' "$listening"
+# How the message ended, for the ear's tint: "listening <name> sent|failed", for
+# a few seconds. Never beside a plain listening line: one mark at a time.
+if [[ -z "$listening" ]]; then
+  outcome="$(listening_outcome "$root")"
+  [[ -z "$outcome" ]] || printf 'listening %s\n' "$outcome"
+fi
 while IFS= read -r name; do
   [[ -z "$name" ]] || printf 'thinking %s\n' "$name"
 done <<<"$thinking"

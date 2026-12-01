@@ -803,12 +803,17 @@ function wakeMark(p, k, world, id, tail, parts) {
  * from rounded boxes, so it is icons/ear.svg, which fills the bubble's box and is tinted through svg() as the
  * panel's icons are. `mod` (a function) gives the mod's folder name under herdr's mods/.
  */
-export function listeningEl(p, k, world, mod = () => "crew-office") {
-  return wakeMark(p, k, world, "listen", (g, x, y) => bubble(g, x, y, "", PAL.chip, PAL.chip, k), (box) => [
-    box(-4.5, -5, 9, 9).id(`listen-${p.id}-ear`).child(svg(`mods/${mod()}/icons/ear.svg`).size_full().text_color(PAL.screenInk))
-      .loop("opacity", { from: 0.45, to: 1, period: 700 }),
-  ]);
+export function listeningEl(p, k, world, mod = () => "crew-office", tint = "") {
+  return wakeMark(p, k, world, "listen", (g, x, y) => bubble(g, x, y, "", PAL.chip, PAL.chip, k), (box) => {
+    const ear = box(-4.5, -5, 9, 9).id(`listen-${p.id}-ear`).child(svg(`mods/${mod()}/icons/ear.svg`).size_full().text_color(tint || PAL.screenInk));
+    // A tinted ear is the message's result: it holds still.
+    return [tint ? ear : ear.loop("opacity", { from: 0.45, to: 1, period: 700 })];
+  });
 }
+
+/** The ear after a message: green when it was sent, red when it was not (the failure is also spoken). */
+export const sentEl = (p, k, world, mod) => listeningEl(p, k, world, mod, PAL.work);
+export const failedEl = (p, k, world, mod) => listeningEl(p, k, world, mod, PAL.red);
 
 /** The thinking bubble: a cloud with two small puffs under it in place of a pointer, and three dots that come and go. */
 export function thinkingEl(p, k, world) {

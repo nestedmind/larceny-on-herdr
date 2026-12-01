@@ -605,3 +605,20 @@ console.log(/viewBox="-4.5 -5 9 9"/.test(file), /stroke-width="1.1"/.test(file),
   [ "${lines[0]}" = "1 mods/crew-office/icons/ear.svg true 9 9" ]
   [ "${lines[1]}" = "true true true 2" ]
 }
+
+@test "the ear is green after a send and red after a failure, holds still, and keeps the one ear icon" {
+  run draw_js "$listen_look"'
+const one = (fn) => {
+  const nodes = all(fn({ id: "sheba", state: "idle" }, 8, world).node);
+  const ear = nodes.find((n) => n.props.id && n.props.id[0] === "listen-sheba-ear");
+  const icon = all(ear).slice(1)[0];
+  return [icon.svg, icon.props.text_color[0], (ear.loops || []).length, ids(8).length];
+};
+console.log(JSON.stringify([one(draw.sentEl), draw.PAL.work]));
+console.log(JSON.stringify([one(draw.failedEl), draw.PAL.red]));
+console.log(JSON.stringify(one(draw.listeningEl)[1] === draw.PAL.screenInk));'
+  [ "$status" -eq 0 ]
+  [ "${lines[0]}" = '[["mods/crew-office/icons/ear.svg","#3fae69",0,2],"#3fae69"]' ]
+  [ "${lines[1]}" = '[["mods/crew-office/icons/ear.svg","#d9483b",0,2],"#d9483b"]' ]
+  [ "${lines[2]}" = "true" ]
+}
