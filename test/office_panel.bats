@@ -1066,7 +1066,7 @@ console.log(V.micFace({ phase: "idle" }, { now: 0, address: "t1", landed: true }
   [ "${lines[0]}" = "idle|mic|Speak a message|||Enter sends · Ctrl+Enter adds a line|false" ]
   [ "${lines[1]}" = "starting|mic|Starting the mic|||Enter sends · Ctrl+Enter adds a line|true" ]
   [ "${lines[2]}" = "listening|stop|Stop and transcribe|Listening…|0:07|Click ■ to stop · stops by itself at 1:00|true" ]
-  [ "${lines[3]}" = "transcribing|spinner|Transcribing|Transcribing…|a few seconds|Your words go into the box to check before sending|true" ]
+  [ "${lines[3]}" = "transcribing|spinner|Transcribing|Transcribing…|a few seconds|Your words go into the box and send after 3 s|true" ]
   [ "${lines[4]}" = "Check it, then Enter to send" ]
 }
 
@@ -1076,7 +1076,7 @@ const m = { phase: "listening", since: 0, address: "t1", name: "Sara" };
 console.log(V.micFace(m, { now: 0, address: "t2" }).hint);
 console.log(V.micFace({ ...m, phase: "transcribing" }, { now: 0, address: "t2" }).hint);'
   [ "${lines[0]}" = "Your words go into Sara's box · stops by itself at 1:00" ]
-  [ "${lines[1]}" = "Your words go into Sara's box to check before sending" ]
+  [ "${lines[1]}" = "Your words go into Sara's box and send after 3 s" ]
 }
 
 @test "mic: each of loh's error words has its own message, and anything else shows loh's line" {
@@ -1101,7 +1101,7 @@ console.log(JSON.stringify([V.landText("", "  What happens?\n"), V.landText("Abo
   [ "$output" = '["What happens?","About #12: is it done?","first line\nsecond","a b c","keep"]' ]
 }
 
-@test "mic: click starts, click stops, and the words land in the box with the cursor at the end, never sent" {
+@test "mic: click starts, click stops, and the words land in the box with the cursor at the end, not sent yet" {
   run panel_js "$MIC_JS"'
 mic();
 const starting = panel.mic.phase;
@@ -1110,7 +1110,6 @@ const listening = panel.mic.phase;
 mic();
 const transcribing = panel.mic.phase;
 calls()[1].resolve({ code: 0, stdout: "What happens if the list is empty?\n", stderr: "" }); await settle();
-await tick(60000);
 console.log(JSON.stringify([starting, listening, transcribing, panel.mic.phase]));
 console.log(JSON.stringify(argv()));
 console.log(JSON.stringify([input.text, input.sel, panel.pending.length, panel.error, panel.landed, taskErrors, deadUses]));'
@@ -1287,4 +1286,284 @@ panel.host.speaking = () => "scofield"; out.push(draw(), draw());
 panel.host.speaking = () => ""; out.push(draw());
 console.log(out.join(" "));'
   [ "$output" = "1 0 1 0 1" ]
+}
+
+# ---------- the countdown after a voice message lands (ticket #187) ----------
+
+# `speak(words)` records and transcribes, and the words land. `second(ms)` runs the clock on a second at a time.
+# `maya` is another agent, and `choose(a)` opens that agent's chat. `sent()` lists the `loh tell` calls.
+COUNT_JS="$MIC_JS"'
+const speak = async (words = "ship it") => { mic(); let n = calls().length; calls()[n - 1].resolve(ok); await settle(); mic(); calls()[n].resolve({ code: 0, stdout: words, stderr: "" }); await settle(); };
+const second = async (s = 1) => { for (let i = 0; i < s; i++) await tick(1000); };
+const maya = { address: "t2", name: "Maya", rawName: "maya", status: "idle", cwd: "/ws" };
+const choose = (a) => click((cx) => panel.select(a, cx));
+const sent = () => argv().filter((c) => c.startsWith("tell "));
+const theme = new Proxy({}, { get: () => "#808080" });
+const face = () => V.micFace(panel.mic, { now: Date.now(), address: panel.address, landed: panel.landed === panel.address, countdown: panel.countdown });
+const V = await import("./voice.mjs");
+'
+
+@test "countdown: the line reads 3, 2, 1 s with Cancel, and at 0 the message goes out as Send would send it" {
+  run panel_js "$COUNT_JS"'
+await speak();
+const seen = [];
+const look = () => { const f = face(); seen.push([f.hint, !!f.cancel, sent().length]); };
+look(); await second(); look(); await second(); look();
+await tick(999); look();
+await tick(1);
+look();
+console.log(JSON.stringify(seen));
+console.log(JSON.stringify([sent(), input.text, panel.pending.map((p) => p.text), panel.sending]));
+calls().at(-1).resolve(ok); await settle(); await second(5);
+console.log(JSON.stringify([sent().length, panel.error, (globalThis.TIMERS || []).length, taskErrors, deadUses]));'
+  [ "$status" -eq 0 ]
+  [ "${lines[0]}" = '[["Sending in 3 s",true,0],["Sending in 2 s",true,0],["Sending in 1 s",true,0],["Sending in 1 s",true,0],["Enter sends · Ctrl+Enter adds a line",false,1]]' ]
+  [ "${lines[1]}" = '[["tell scofield ship it"],"",["ship it"],true]' ]
+  [ "${lines[2]}" = '[1,"",0,[],[]]' ]
+}
+
+@test "countdown: each second asks for a render, and one one-shot timer at a time runs it" {
+  run panel_js "$COUNT_JS"'
+await speak();
+await second(); // the recording clock left its last timer behind: it runs once more and does nothing
+const waiting = () => (globalThis.TIMERS || []).map((t) => t.ms);
+const out = [waiting()];
+let n = globalThis.NOTIFIES; await second(); out.push(globalThis.NOTIFIES > n, waiting());
+console.log(JSON.stringify(out));'
+  [ "$output" = '[[1000],true,[1000]]' ]
+}
+
+@test "countdown: the panel draws the line with a Cancel link, also over the notice of a blocked agent" {
+  run panel_js "$COUNT_JS"'
+await speak();
+const draw = () => { globalThis.ON = {}; click((cx) => panel.render(theme, {}, cx)); return !!globalThis.ON["panel-send-cancel:on_click"]; };
+const out = [draw()];
+panel.agent = { ...agent, status: "blocked" }; out.push(draw());
+click((cx) => globalThis.ON["panel-send-cancel:on_click"]({}, cx));
+out.push(draw());
+console.log(JSON.stringify(out));'
+  [ "$status" -eq 0 ]
+  [ "$output" = '[true,true,false]' ]
+}
+
+@test "countdown: Cancel stops it, nothing is sent and the words stay in the box" {
+  run panel_js "$COUNT_JS"'
+await speak(); await second();
+click((cx) => panel.render(theme, {}, cx));
+click((cx) => globalThis.ON["panel-send-cancel:on_click"]({}, cx));
+await second(5);
+console.log(JSON.stringify([sent(), input.text, face().hint, taskErrors, deadUses]));'
+  [ "$status" -eq 0 ]
+  [ "$output" = '[[],"ship it","Check it, then Enter to send",[],[]]' ]
+}
+
+@test "countdown: typing in the box stops it for good, even when the text is put back as it was" {
+  run panel_js "$COUNT_JS"'
+await speak();
+click((cx) => input.handlers.change({}, cx));
+const unchanged = !!panel.countdown;
+input.text = "ship it!"; click((cx) => input.handlers.change({}, cx));
+input.text = "ship it"; click((cx) => input.handlers.change({}, cx));
+await second(5);
+console.log(JSON.stringify([unchanged, panel.countdown, sent(), input.text]));'
+  [ "$output" = '[true,null,[],"ship it"]' ]
+}
+
+@test "countdown: an edit that raised no change event is still never sent" {
+  run panel_js "$COUNT_JS"'
+await speak();
+const ran = !!panel.countdown;
+input.text = "ship it not";
+await second(5);
+console.log(JSON.stringify([ran, sent(), input.text, panel.countdown]));'
+  [ "$output" = '[true,[],"ship it not",null]' ]
+}
+
+@test "countdown: switching to another agent's chat stops it, and nothing is sent, also after switching back" {
+  run panel_js "$COUNT_JS"'
+await speak();
+choose(agent);
+const same = !!panel.countdown;
+choose(maya);
+await second(2); choose(agent); await second(5);
+console.log(JSON.stringify([same, sent(), input.text]));'
+  [ "$output" = '[true,[],"ship it"]' ]
+}
+
+@test "countdown: closing the panel stops it, and nothing is sent" {
+  run panel_js "$COUNT_JS"'
+await speak();
+const ran = !!panel.countdown;
+click((cx) => panel.close(cx));
+await second(5);
+console.log(JSON.stringify([ran, sent(), input.text, panel.countdown]));'
+  [ "$output" = '[true,[],"ship it",null]' ]
+}
+
+@test "countdown: a new recording stops it, and nothing is sent; a mic click that starts nothing leaves it" {
+  run panel_js "$COUNT_JS"'
+await speak();
+panel.host.busy = () => true; mic();
+const left = !!panel.countdown;
+panel.host.busy = () => false; mic();
+const n = calls().length; calls()[n - 1].resolve(ok); await settle();
+await second(5);
+console.log(JSON.stringify([left, panel.countdown, panel.mic.phase, sent(), input.text]));'
+  [ "$output" = '[true,null,"listening",[],"ship it"]' ]
+}
+
+@test "countdown: pressing Send or Enter during it sends once" {
+  run panel_js "$COUNT_JS"'
+await speak("one");
+click((cx) => panel.send(cx));
+calls().at(-1).resolve(ok); await settle(); await second(5);
+await speak("two");
+input.text = "two\n"; click((cx) => input.handlers.change({}, cx));
+click((cx) => panel.submitted({}, input, cx));
+calls().at(-1).resolve(ok); await settle(); await second(5);
+console.log(JSON.stringify([sent(), panel.countdown]));'
+  [ "$output" = '[["tell scofield one","tell scofield two"],null]' ]
+}
+
+@test "countdown: the Terminal and Full terminal buttons hide the box, so they stop it" {
+  run panel_js "$COUNT_JS"'
+panel.host.terminal = () => {}; panel.host.fullTerminal = () => {};
+const ran = [];
+for (const [id, status] of [["panel-terminal", "idle"], ["panel-full-terminal", "idle"], ["panel-notice-terminal", "blocked"]]) {
+  panel.agent = agent; input.text = ""; await speak(); ran.push(!!panel.countdown);
+  panel.agent = { ...agent, status };
+  globalThis.ON = {}; click((cx) => panel.render(theme, {}, cx));
+  click((cx) => globalThis.ON[`${id}:on_click`]({}, cx));
+  panel.agent = agent;
+  await second(5);
+}
+console.log(JSON.stringify([ran, sent(), panel.countdown]));'
+  [ "$status" -eq 0 ]
+  [ "$output" = '[[true,true,true],[],null]' ]
+}
+
+@test "countdown: words that land after the panel was closed or a terminal opened never start one, even once reopened" {
+  run panel_js "$COUNT_JS"'
+const run1 = async (hide) => {
+  input.text = ""; mic(); let n = calls().length; calls()[n - 1].resolve(ok); await settle();
+  mic(); hide(); choose(agent);
+  const hint = face().hint;
+  calls()[n].resolve({ code: 0, stdout: "kept", stderr: "" }); await settle(); await second(5);
+  return [hint, panel.countdown, input.text];
+};
+const out = [await run1(() => click((cx) => panel.close(cx)))];
+panel.host.terminal = () => {};
+out.push(await run1(() => { globalThis.ON = {}; click((cx) => panel.render(theme, {}, cx)); click((cx) => globalThis.ON["panel-terminal:on_click"]({}, cx)); }));
+console.log(JSON.stringify([out, sent()]));'
+  [ "$status" -eq 0 ]
+  [ "$output" = '[[["Your words go into the box to check before sending",null,"kept"],["Your words go into the box to check before sending",null,"kept"]],[]]' ]
+}
+
+@test "countdown: an agent that leaves the crew, in its chat or out of it, is sent nothing" {
+  run panel_js "$COUNT_JS"'
+const sync = (crew) => click((cx) => { const n = cx.notify; cx.notify = () => { throw new Error("notify during render"); }; try { panel.sync(crew, cx); } finally { cx.notify = n; } });
+await speak(); sync([maya]); await second(5);
+const here = [sent().filter(Boolean), panel.countdown];
+choose(agent); input.text = ""; mic(); let n = calls().length; calls()[n - 1].resolve(ok); await settle(); mic(); choose(maya);
+calls().filter((c) => c.a[1] === "stop").at(-1).resolve({ code: 0, stdout: "gone", stderr: "" }); await settle();
+const started = !!panel.countdown;
+sync([maya]); await second(5);
+console.log(JSON.stringify([here, started, sent(), panel.countdown]));'
+  [ "$status" -eq 0 ]
+  [ "$output" = '[[[],null],true,[],null]' ]
+}
+
+@test "countdown: a recording stopped because its agent left starts none" {
+  run panel_js "$COUNT_JS"'
+mic(); calls()[0].resolve(ok); await settle();
+click((cx) => panel.sync([], cx)); await flush();
+calls().filter((c) => c.a[1] === "stop")[0].resolve({ code: 0, stdout: "late", stderr: "" }); await settle(); await second(5);
+console.log(JSON.stringify([sent(), panel.countdown]));'
+  [ "$output" = '[[],null]' ]
+}
+
+@test "countdown: no voice error starts one" {
+  run panel_js "$COUNT_JS"'
+input.text = "draft";
+const out = [];
+mic(); calls()[0].resolve({ code: 1, stdout: "", stderr: "no-mic\n" }); await settle(); out.push(panel.countdown || null);
+for (const r of [{ code: 1, stdout: "", stderr: "nothing-heard\n" }, { code: 1, stdout: "", stderr: "no-engine\n" }, { code: 1, stdout: "", stderr: "not-listening\n" }, { code: 0, stdout: "  \n", stderr: "" }]) {
+  mic(); const n = calls().length; calls()[n - 1].resolve(ok); await settle(); mic(); calls()[n].resolve(r); await settle(); out.push(panel.countdown || null);
+}
+await second(5);
+console.log(JSON.stringify([out, sent(), input.text]));'
+  [ "$output" = '[[null,null,null,null,null],[],"draft"]' ]
+}
+
+@test "countdown: a recording started in another chat goes to that agent, with its reactions and not the shown agent's" {
+  local d; d="$(react_dir)"
+  printf '[{"id":"a1","emoji":"✅","excerpt":"mine","told":false,"gone":false}]\n' >"$d/scofield.owner.json"
+  printf '[{"id":"m1","emoji":"👍","excerpt":"hers","told":false,"gone":false}]\n' >"$d/maya.owner.json"
+  RDIR="$d" run panel_js "$COUNT_JS"'
+panel.host.reactDir = () => process.env.RDIR;
+panel.host.person = () => "Matt";
+mic(); calls()[0].resolve(ok); await settle();
+choose(maya);
+panel.owner = [{ id: "m1", emoji: "👍", excerpt: "hers", told: false, gone: false }]; panel.ownerFor = "t2";
+mic(); calls().filter((c) => c.a[1] === "stop")[0].resolve({ code: 0, stdout: "for Scofield", stderr: "" }); await settle();
+const hint = face().hint;
+await second(3);
+for (let i = 0; i < 50 && !sent().length; i++) await new Promise((r) => setTimeout(r, 10));
+console.log(hint);
+console.log(JSON.stringify(calls().filter((c) => c.a[0] === "tell").map((c) => c.a)));
+calls().at(-1).resolve(ok);
+for (let i = 0; i < 100; i++) await new Promise((r) => setTimeout(r, 10));
+await settle();
+const fs = await import("node:fs/promises");
+const told = async (n) => JSON.parse(await fs.readFile(`${process.env.RDIR}/${n}.owner.json`, "utf8")).map((e) => e.told);
+console.log(JSON.stringify([panel.agent.rawName, panel.pending.length, panel.inputs.get("t2").text, input.text, await told("scofield"), await told("maya"), panel.owner.map((e) => e.told), panel.error, taskErrors, deadUses]));'
+  [ "$status" -eq 0 ]
+  [ "${lines[0]}" = "Sending to Scofield in 3 s" ]
+  [ "${lines[1]}" = '[["tell","scofield","(Matt reacted ✅ to your message \"mine\")\nfor Scofield"]]' ]
+  [ "${lines[2]}" = '["maya",0,"","",[true],[false],[false],"",[],[]]' ]
+}
+
+# Words recorded in Scofield's chat that land while Maya's is open.
+AWAY_JS="$COUNT_JS"'
+const away = async () => { mic(); calls()[0].resolve(ok); await settle(); choose(maya); mic(); calls().filter((c) => c.a[1] === "stop")[0].resolve({ code: 0, stdout: "for Scofield", stderr: "" }); await settle(); };
+'
+
+@test "countdown: a send from another chat that loh refuses puts the text back in its box and says whose it was" {
+  run panel_js "$AWAY_JS"'
+await away(); await second(3);
+calls().at(-1).resolve({ code: 9, stdout: "", stderr: "loh: scofield is blocked on a dialog\n" }); await settle();
+console.log(JSON.stringify([sent(), input.text, panel.inputs.get("t2").text, panel.notSent]));
+console.log(panel.error);'
+  [ "${lines[0]}" = '[["tell scofield for Scofield"],"for Scofield","",false]' ]
+  [ "${lines[1]}" = "Not sent to Scofield: scofield is blocked on a dialog Your message is back in Scofield's box." ]
+}
+
+@test "countdown: an agent now waiting on a dialog is not sent to at 0, and the line says why" {
+  run panel_js "$AWAY_JS"'
+await away();
+panel.fetching = true; // sync would fetch the shown log, which nothing here answers
+click((cx) => panel.sync([{ ...agent, status: "blocked", kind: "permission" }, maya], cx));
+await second(3); await settle();
+console.log(JSON.stringify([sent(), input.text]));
+console.log(panel.error);'
+  [ "${lines[0]}" = '[[],"for Scofield"]' ]
+  [[ "${lines[1]}" == "Not sent to Scofield: Scofield is waiting on a permission dialog."* ]]
+}
+
+@test "countdown: with another message still going out at 0, nothing is sent and the line says so" {
+  run panel_js "$AWAY_JS"'
+await away();
+panel.inputs.get("t2").text = "hi Maya"; click((cx) => panel.send(cx));
+await second(3);
+console.log(JSON.stringify([sent(), input.text]));
+console.log(panel.error);'
+  [ "${lines[0]}" = '[["tell maya hi Maya"],"for Scofield"]' ]
+  [ "${lines[1]}" = "Not sent to Scofield: another message was still going out. Your message is in Scofield's box." ]
+}
+
+@test "countdown: typed messages start none" {
+  run panel_js "$COUNT_JS"'
+input.text = "typed"; click((cx) => input.handlers.change({}, cx));
+console.log(JSON.stringify([panel.countdown || null, (globalThis.TIMERS || []).length, face().hint]));'
+  [ "$output" = '[null,0,"Enter sends · Ctrl+Enter adds a line"]' ]
 }

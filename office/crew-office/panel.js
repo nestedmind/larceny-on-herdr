@@ -2,7 +2,7 @@
 // from the agent's Claude Code session (through `loh transcript`) and a message box that sends
 // through `loh tell`. Pure parts live in chat.js and voice.js. The log is fetched again when the agent's
 // state, step, note or turn changes, which is when herdr redraws the office, with no timer; the mic's
-// clock is a one-shot timer each second, only while it records.
+// clock and the countdown to send what it heard are a one-shot timer each second, only while they run.
 
 import { div, image, svg } from "gpui-kit";
 import * as fs from "fs/promises";
@@ -12,7 +12,7 @@ import { bustEl, iconEl } from "./draw.js";
 import { imagePath, photoDirs, placement, scanPhotos, squareOf, thumbsCall } from "./photos.js";
 import { chipsFor, emojiFile, normalise, ownerHas, pngIsSize, pxFor, readStore, REACTIONS, seenId, stripReactionLines, toggleOwner, markTold, mergeStores, ownerWriteCall, withReactionLines } from "./reactions.js";
 import { activityDiff, avatarName, blockedCount, cardRows, clock, copyAll, displayName, copyText, ownerName, enterAction, feedRows, fetchKey, groupLog, markdownOf, parseTranscript, rowSpace, pushFeed, SEND_HINT, sendBlock, speaker, tellCall, tellError, rejectOutcome, tellOutcome, transcriptCall, viaMark, withPending, splitCode } from "./chat.js";
-import { landText, listenCall, MIC_MAX_MS, micError, micFace, voiceTrouble } from "./voice.js";
+import { landText, listenCall, MIC_MAX_MS, micError, micFace, SEND_AFTER_MS, voiceTrouble } from "./voice.js";
 // How many of the newest rows' reactions the log follows (see chatLog).
 const FOLLOW_ROWS = 3;
 // How long after a new newest row the log asks to reveal it again (see chatLog).
@@ -53,6 +53,8 @@ export class Panel {
     this.mic = { phase: "idle" };
     this.landed = null; // the address whose box words just landed in, until it is edited or sent
     this.landedText = "";
+    // Landed words waiting to be sent: { address, name, agent (whose box), text (the box then), at }, or null.
+    this.countdown = null;
     this.fetching = false;
     this.fetchedKey = null;
     this.wantKey = null;
@@ -99,6 +101,7 @@ export class Panel {
 
   select(a, cx) {
     if (this.address !== a.address) {
+      this.countdown = null;
       this.menu = null;
       this.rightFor = null;
       this.address = a.address;
@@ -126,6 +129,7 @@ export class Panel {
         // An edit while the menu is open: its saved selection is no longer the box's.
         if (this.menu && this.menu.kind === "box") { this.menu = null; c.notify(); }
         if (this.landed === a.address && st.value() !== this.landedText) { this.landed = null; c.notify(); }
+        if (this.countdown && this.countdown.address === a.address && st.value() !== this.countdown.text) { this.countdown = null; c.notify(); }
         // Remember the text before a lone newline went in, so Enter's newline can be taken back out.
         const v = st.value(), was = this.last.get(a.address) ?? "";
         // Any other change forgets it: only the very last edit being that newline counts.
@@ -148,6 +152,7 @@ export class Panel {
   }
 
   close(cx) {
+    this.holdSend(); // nothing is sent with its panel out of sight
     this.stopMic(cx); // no microphone stays on with its panel out of sight
     this.menu = null;
     this.rightFor = null;
@@ -171,9 +176,16 @@ export class Panel {
     const mic = this.mic;
     if (mic.phase !== "idle" && !mic.left && !crew.some((c) => c.address === mic.address)) {
       mic.left = true;
+      mic.hold = true;
       cx.spawn(async (cx) => { if (this.mic === mic) this.stopMic(cx); });
     }
-    if (!a) { this.address = null; this.agent = null; return; }
+    // The countdown keeps its agent's latest record, as it may not be the one shown. It ends if that agent leaves.
+    if (this.countdown) {
+      const to = crew.find((c) => c.address === this.countdown.address);
+      if (to) this.countdown.agent = to;
+      else this.countdown = null;
+    }
+    if (!a) { this.countdown = null; this.address = null; this.agent = null; return; }
     this.agent = a;
     this.blocked = blockedCount(crew);
     const raw = terminals().find((t) => t.address === a.address);
@@ -359,27 +371,27 @@ export class Panel {
     cx.notify();
   }
 
-  send(cx) {
-    const a = this.agent;
+  // `a` is the agent to send its box to: the one shown, or the countdown's, whose chat may not be open.
+  send(cx, a = this.agent) {
     const st = a && this.inputs.get(a.address);
     // While a full-terminal window is open the keyboard belongs to that terminal, never to this box.
     if (!a || !st || this.sending || this.mic.phase !== "idle" || (this.host.busy && this.host.busy())) return;
     const text = st.value().trim();
     if (!text) return;
+    if (this.countdown && this.countdown.address === a.address) this.countdown = null;
     const why = sendBlock(a);
-    if (why) { this.error = why; this.notSent = false; cx.notify(); return; }
+    if (why) { this.sendFailed(a, why); cx.notify(); return; }
+    const shown = this.address === a.address;
     this.sending = true;
     this.error = "";
     this.notSent = false;
     const entry = { text };
-    this.pending.push(entry);
+    if (shown) this.pending.push(entry);
     st.set_value("");
-    this.landed = null;
+    if (this.landed === a.address) this.landed = null;
     // Draw the message now, so it shows and the log scrolls to it at once, not when loh has delivered it.
     cx.notify();
-    // The reactions the agent has not heard of go in front of the text, one line each.
-    const included = this.owner.filter((e) => e.gone || !e.told);
-    const c = tellCall(a, this.host.loh(), withReactionLines(this.owner, ownerName(this.person()), text));
+    const mine = shown ? this.owner : null;
     // Only a "failed" call (loh refused, nothing was sent) puts the text back. A call that was cut
     // off may still deliver: keep the message in the log as unconfirmed and say so, so a second Send
     // does not send it twice.
@@ -387,8 +399,13 @@ export class Panel {
       entry.unsure = true;
       this.error = `Not sure ${a.name} got it: the send did not report back and may still go out. Check the log before sending again.`;
     };
-    const began = Date.now();
     cx.spawn(async (cx) => {
+      // The reactions the agent has not heard of go in front of the text, one line each. For an agent whose chat
+      // is not open they are read from its store, after any write still going.
+      const owner = mine || await this.storedReactions(a);
+      const included = owner.filter((e) => e.gone || !e.told);
+      const c = tellCall(a, this.host.loh(), withReactionLines(owner, ownerName(this.person()), text));
+      const began = Date.now();
       // Only a rejection of exec itself says loh could not run. Everything after it is our own
       // handling, outside the try: a failure there must never read as "loh could not run".
       let r = null, rejected = null;
@@ -400,8 +417,7 @@ export class Panel {
         // send still going out: treat that as unconfirmed (rejectOutcome).
         if (rejectOutcome(Date.now() - began) === "failed") {
           this.pending = this.pending.filter((p) => p !== entry);
-          this.notSent = true;
-          this.error = `could not run loh: ${String(rejected.message || rejected || "").slice(0, 160)}`.trim();
+          this.sendFailed(a, `could not run loh: ${String(rejected.message || rejected || "").slice(0, 160)}`.trim(), true);
           st.set_value(text);
         } else {
           unknown();
@@ -410,8 +426,7 @@ export class Panel {
         const outcome = tellOutcome(r);
         if (outcome === "failed") {
           this.pending = this.pending.filter((p) => p !== entry);
-          this.notSent = true;
-          this.error = tellError(r, a.name);
+          this.sendFailed(a, tellError(r, a.name), true);
           st.set_value(text);
         } else if (outcome === "unknown") {
           unknown();
@@ -422,6 +437,57 @@ export class Panel {
       this.fetchedKey = null;
       cx.notify();
     });
+  }
+
+  // What the red line says when nothing went out to `a`. `back`: the text had left the box and has been put back.
+  // Under another agent's chat it names whose message and whose box.
+  sendFailed(a, why, back = false) {
+    if (this.address === a.address) { this.error = why; this.notSent = back; return; }
+    const name = displayName(a.name);
+    this.error = `Not sent to ${name}: ${why} Your message is ${back ? "back " : ""}in ${name}'s box.`;
+    this.notSent = false;
+  }
+
+  async storedReactions(a) {
+    const dir = this.reactDir;
+    if (!dir) return [];
+    await this.flushOwner();
+    return readStore(fs, dir, a.rawName, "owner");
+  }
+
+  // The countdown after words land: a render a second, and at its end the same send as the button's. A text that
+  // is no longer what landed is never sent, whether or not the box reported the edit.
+  startCountdown(mic, text, cx) {
+    if (!cx.timer) return;
+    this.countdown = { address: mic.address, name: mic.name, agent: mic.agent, text, at: Date.now() };
+    this.countdownTick(this.countdown, cx);
+  }
+
+  countdownTick(count, cx) {
+    const left = SEND_AFTER_MS - (Date.now() - count.at);
+    cx.timer.after(Math.max(0, Math.min(1000, left)), (c) => {
+      if (this.countdown !== count) return;
+      if (Date.now() - count.at < SEND_AFTER_MS) this.countdownTick(count, c);
+      else {
+        this.countdown = null;
+        if (this.inputs.get(count.address).value() === count.text) {
+          if (this.sending) this.sendFailed(count.agent, "another message was still going out.");
+          else this.send(c, count.agent);
+        }
+      }
+      try { c.notify(); } catch (_) { /* the view was reloaded or closed */ }
+    });
+  }
+
+  cancelCountdown(cx) {
+    this.countdown = null;
+    cx.notify();
+  }
+
+  // The box is going out of sight: stop the countdown, and start none for a recording still going.
+  holdSend() {
+    this.countdown = null;
+    if (this.mic.phase !== "idle") this.mic.hold = true;
   }
 
   // The textarea's submit event: plain Enter sends, Ctrl+Enter (secondary) and Shift+Enter keep their newline.
@@ -447,13 +513,15 @@ export class Panel {
   }
 
   // The mic button: a click starts a recording and the next one stops it. loh does the recording and the
-  // transcription (`loh listen start|stop`). The words only ever land in the message box: sending stays Matt's.
+  // transcription (`loh listen start|stop`). The words land in the message box and are sent after a countdown
+  // that Matt can stop.
   micClick(cx) {
     if (this.mic.phase === "listening") { this.stopMic(cx); return; }
     const a = this.agent;
     if (this.mic.phase !== "idle" || !a || this.sending || (this.host.busy && this.host.busy())) return;
     const mic = { phase: "starting", address: a.address, name: displayName(a.name), agent: a, since: 0, stop: false };
     this.mic = mic;
+    this.countdown = null;
     this.error = "";
     this.notSent = false;
     this.landed = null;
@@ -511,6 +579,7 @@ export class Panel {
       // The keyboard goes to the box, ready for Enter, but is never taken from a terminal: an Enter meant
       // for the terminal would send the message.
       if (this.address === mic.address && !(this.host.busy && this.host.busy()) && !(this.host.keyboardElsewhere && this.host.keyboardElsewhere())) st.focus();
+      if (!mic.hold) this.startCountdown(mic, text, cx);
       this.micOff("", cx);
     });
   }
@@ -745,8 +814,8 @@ export class Panel {
       .child(this.button("panel-close", "Close", (_e, c) => this.close(c), t));
 
     const actions = h_flex().flex_none().gap(8)
-      .child(this.button("panel-terminal", "Terminal", (_e, c) => this.host.terminal(raw, c), t).flex_1().justify_center())
-      .child(this.button("panel-full-terminal", "Full terminal", (_e, c) => this.host.fullTerminal(raw, c), t).flex_1().justify_center());
+      .child(this.button("panel-terminal", "Terminal", (_e, c) => { this.holdSend(); this.host.terminal(raw, c); }, t).flex_1().justify_center())
+      .child(this.button("panel-full-terminal", "Full terminal", (_e, c) => { this.holdSend(); this.host.fullTerminal(raw, c); }, t).flex_1().justify_center());
 
     // Facts the header does not carry: ticket, PR, step, note, lock.
     const facts = cardRows(a, WORDS, this.person()).filter(([k]) => k !== "Role" && k !== "State" && !(k === "Step" && (a.step === "idle" || a.step === a.status)));
@@ -757,7 +826,7 @@ export class Panel {
     const notice = why
       ? h_flex().flex_none().gap(8).items_center().p(8).rounded(6).bg(t.raised).border_l(3).border_color(t.blocked)
         .child(div().flex_1().min_w(0).text_size(12).text_color(t.foreground).child(why))
-        .child(this.button("panel-notice-terminal", "Open terminal", (_e, c) => this.host.fullTerminal(raw, c), t))
+        .child(this.button("panel-notice-terminal", "Open terminal", (_e, c) => { this.holdSend(); this.host.fullTerminal(raw, c); }, t))
       : null;
 
     const tabs = h_flex().flex_none().items_center().gap(4).px(12).border_b(1).border_color(t.border)
@@ -929,7 +998,7 @@ export class Panel {
   // the mic between them. While the mic records or transcribes, a line saying so stands where the box was.
   form(t, a, why) {
     const on = this.focused;
-    const face = micFace(this.mic, { now: Date.now(), address: a.address, landed: this.landed === a.address });
+    const face = micFace(this.mic, { now: Date.now(), address: a.address, landed: this.landed === a.address, countdown: this.countdown });
     const box = face.live ? this.liveBox(face, t) : div().flex_1().min_w(0).min_h(30).rounded(6).bg(t.surface).text_size(14).line_height("20px").text_color(t.foreground)
       .when(on, (el) => el.border_2().border_color(t.accent).px(7).py(3))
       .when(!on, (el) => el.border_1().border_color(t.muted).px(8).py(4))
@@ -941,7 +1010,15 @@ export class Panel {
       .cursor_pointer().on_click((_e, c) => this.send(c)).child(this.sending ? "Sending…" : "Send");
     return v_flex().flex_none().gap(4)
       .child(h_flex().gap(6).items_end().child(box).child(this.micButton(face, t)).child(send))
-      .when(!why || this.mic.phase !== "idle", (el) => el.child(div().text_size(11).text_color(t.muted).child(face.hint)));
+      .when(!why || this.mic.phase !== "idle" || !!face.cancel, (el) => el.child(face.cancel ? this.countdownLine(face, t) : div().text_size(11).text_color(t.muted).child(face.hint)));
+  }
+
+  // "Sending in 3 s · Cancel": the hint line, with a link in the style of Copy all.
+  countdownLine(face, t) {
+    return h_flex().gap(4).items_center().text_size(11).text_color(t.muted)
+      .child(div().child(`${face.hint} ·`))
+      .child(div().id("panel-send-cancel").text_color(t.foreground).cursor_pointer().hover((e) => e.text_color(t.accent))
+        .on_click((_e, c) => { c.stop_propagation(); this.cancelCountdown(c); }).child("Cancel"));
   }
 
   // "Listening… 0:07" with a red dot, or "Transcribing…", in the box's place.
