@@ -593,13 +593,15 @@ for (const k of [1, 8]) {
   [ "${lines[1]}" = "8 listen-sheba,listen-sheba-ear 1 listen-sheba-ear" ]
 }
 
-@test "the listening mark's ear is five shapes (outer ear, lobe, groove, patch and canal), all inside its bubble" {
+@test "the listening mark's ear is Maya's line ear: one icon in the ink, filling the bubble's box, drawn in the speaking bars' stroke" {
   run draw_js "$listen_look"'
+const fs = await import("node:fs");
 const ear = mark(8).find((n) => n.props.id && n.props.id[0] === "listen-sheba-ear");
-const parts = all(ear).slice(1);
-const px = (n, key) => n.props[key][0] / 8;
-const inside = parts.every((n) => px(n, "left") >= 0 && px(n, "left") + px(n, "w") <= 9 && px(n, "top") >= 0 && px(n, "top") + px(n, "h") <= 9);   // the ear'"'"'s box is the bubble'"'"'s 9 by 9
-console.log(parts.length, inside);'
+const icons = all(ear).slice(1);
+console.log(icons.length, icons[0].svg, icons[0].props.text_color[0] === draw.PAL.screenInk, ear.props.w[0] / 8, ear.props.h[0] / 8);
+const file = fs.readFileSync(process.env.REPO_ROOT + "/office/crew-office/icons/ear.svg", "utf8");
+console.log(/viewBox="-4.5 -5 9 9"/.test(file), /stroke-width="1.1"/.test(file), /stroke-linecap="round"/.test(file), (file.match(/<path /g) || []).length);'
   [ "$status" -eq 0 ]
-  [ "$output" = "5 true" ]
+  [ "${lines[0]}" = "1 mods/crew-office/icons/ear.svg true 9 9" ]
+  [ "${lines[1]}" = "true true true 2" ]
 }
