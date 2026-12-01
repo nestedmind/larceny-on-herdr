@@ -605,3 +605,86 @@ chime_alone() {
   fi
   return 0
 }
+
+# ---------------------------------------------------------------------------
+# Voice: Read aloud, each agent's voice and who is speaking
+# ---------------------------------------------------------------------------
+
+# The confirmed voices, "<name> <she|he> <voice>". A voice is written without
+# its "-medium" quality suffix; voice_model adds it back.
+LOH_VOICE_DEFAULTS="opemipo she en_US-amy
+amy she en_GB-jenny_dioco
+sara she en_US-lessac
+sheba she en_US-kristin
+maya she en_GB-cori
+scofield he en_US-ryan
+yoda he en_GB-alan
+sucre he en_US-joe
+mahone he en_US-john
+whip he en_GB-northern_english_male"
+
+# For a name with no line and no default: he, and the first male voice.
+LOH_VOICE_FALLBACK="he en_US-ryan"
+
+# voices_dir: the folder with piper's voice models.
+voices_dir() { printf '%s\n' "${LOH_VOICES_DIR:-$HOME/.local/share/voice/voices}"; }
+
+# voice_short <voice>: the voice as loh writes it, without "-medium".
+voice_short() { printf '%s\n' "${1%-medium}"; }
+
+# voice_model <voice>: the path of the voice's model file. A voice with no
+# quality suffix is a "-medium" one.
+voice_model() {
+  local v="$1"
+  [[ "$v" =~ -(x_low|low|medium|high)$ ]] || v="$v-medium"
+  printf '%s/%s.onnx\n' "$(voices_dir)" "$v"
+}
+
+# _voice_line <name> <lines>: print "<she|he> <voice>" of the first well-formed
+# line for <name>, or fail.
+_voice_line() {
+  local n g v rest
+  while read -r n g v rest || [[ -n "$n" ]]; do
+    if [[ "$n" == "$1" && "$g" =~ ^(she|he)$ && "$v" =~ ^[A-Za-z0-9_-]+$ && -z "$rest" ]]; then
+      printf '%s %s\n' "$g" "$(voice_short "$v")"
+      return 0
+    fi
+  done <<<"$2"
+  return 1
+}
+
+# voice_of <workspace root> <lower-case name>: print "<she|he> <voice>": the
+# line in .loh/voices, else the default for that name, else the fallback.
+voice_of() {
+  local saved=""
+  [[ ! -f "$1/.loh/voices" ]] || saved="$(cat "$1/.loh/voices")"
+  _voice_line "$2" "$saved" || _voice_line "$2" "$LOH_VOICE_DEFAULTS" || printf '%s\n' "$LOH_VOICE_FALLBACK"
+}
+
+# voice_setting <workspace root>: print on or off, the Read aloud switch
+# (<root>/.loh/voice, written by `loh voice`). Off unless the file says on.
+voice_setting() {
+  local v=""
+  if [[ -f "$1/.loh/voice" ]]; then
+    read -r v _ <"$1/.loh/voice" || true
+  fi
+  [[ "$v" == on ]] && { echo on; return 0; }
+  echo off
+}
+
+# speaking_name <workspace root>: print the agent whose voice is playing, or
+# nothing. .loh/speaking only counts while the player (`loh speak`'s worker)
+# holds its lock, so a file left by a player that died is ignored. The look
+# takes the queue lock first, so it never gets in the way of a player that is
+# starting.
+speaking_name() {
+  local f="$1/.loh/speaking" dir="$1/.loh/speak" name=""
+  [[ -s "$f" && -d "$dir" ]] || return 0
+  if command -v flock >/dev/null 2>&1; then
+    # The inner flock succeeds only when no player holds its lock.
+    ! flock "$dir/lock" flock -n "$dir/worker.lock" true || return 0
+  fi
+  read -r name _ <"$f" 2>/dev/null || true
+  [[ "$name" =~ ^[a-z0-9][a-z0-9._-]*$ ]] || return 0
+  printf '%s\n' "$name"
+}

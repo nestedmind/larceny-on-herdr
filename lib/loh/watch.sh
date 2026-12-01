@@ -21,6 +21,16 @@
 # common.sh). Linux: canberra-gtk-play, else pw-play or paplay, after notify-send;
 # macOS: sound name "Glass"; stdout: a terminal bell. One chime per batch of notes.
 #
+# Read aloud: while `loh voice` is on, a turn that ends here and answered a
+# message from Matt (terminal, office panel or Discord) has its final message
+# read in that agent's voice with `loh speak`; messages between agents are not
+# read. `loh transcript --turn` says which turns are Matt's. A turn ends at a
+# status event of done or idle (done turning into idle is Matt looking, not a
+# new turn); each reply is read once, and only while it is recent
+# (LOH_REPLY_FRESH seconds, default 120). A final message not yet written when
+# the event arrives is looked for again, LOH_TURN_TRIES times (default 6), half a
+# second apart. It does not depend on the chime or on an open office.
+#
 # Notifier: notify-send, else osascript, else a line on stdout. Text is always
 # passed as arguments, never spliced into a script. Never needs root.
 #
@@ -114,7 +124,8 @@ capitalise() {
 }
 
 # State per terminal lives in variables B_<key> (1 while a block has been
-# announced) and N_<key> (last note seen), key = address with non-alphanumerics
+# announced), N_<key> (last note seen), T_<key> (last turn state seen) and
+# S_<key> (id of the last final message looked at), key = address with non-alphanumerics
 # replaced by "_".
 key_of() { printf '%s' "${1//[^A-Za-z0-9]/_}"; }
 
@@ -123,12 +134,54 @@ forget() {
   k="$(key_of "$1")"
   printf -v "B_$k" '%s' ""
   printf -v "N_$k" '%s' ""
+  printf -v "T_$k" '%s' ""
+  printf -v "S_$k" '%s' ""
+}
+
+# read_aloud <name> <key>: read the final message of <name>'s last turn, if Read
+# aloud is on and the turn was Matt's. Nothing here may end the watch.
+read_aloud() {
+  local name="$1" sv="S_$2" info="" try=0 tries="${LOH_TURN_TRIES:-6}" id text
+  [[ -n "$open_root" && "$name" =~ ^[a-z0-9][a-z0-9._-]*$ ]] || return 0
+  [[ "$(voice_setting "$open_root")" == on ]] || return 0
+  while :; do
+    info="$(LOH_WORKSPACE="$open_root" "$LOH_ROOT/bin/loh" transcript --turn "$name" 2>/dev/null)" || return 0
+    # "open": the session goes on past the last final message, so the one that
+    # just ended may not be written yet.
+    [[ "$(jq -r '.open' <<<"$info" 2>/dev/null)" == true ]] || break
+    try=$((try + 1))
+    ((try < tries)) || break
+    sleep 0.5
+  done
+  id="$(jq -r '.id // ""' <<<"$info" 2>/dev/null)" || return 0
+  [[ -n "$id" && "$id" != "${!sv:-}" ]] || return 0
+  printf -v "$sv" '%s' "$id"
+  text="$(jq -r --argjson fresh "${LOH_REPLY_FRESH:-120}" \
+    'select(.matt == true and .age <= $fresh) | .text' <<<"$info" 2>/dev/null)" || return 0
+  [[ -n "$text" ]] || return 0
+  LOH_WORKSPACE="$open_root" "$LOH_ROOT/bin/loh" speak "$name" "$text" >/dev/null ||
+    echo "loh: could not read ${name}'s reply aloud" >&2
+}
+
+# turn_state <address> <state>: note the state a status event carries, which is
+# the state at that moment (the terminal may have moved on since), and read the
+# reply when it ends a turn.
+turn_state() {
+  local k tv prev
+  k="$(key_of "$1")"
+  tv="T_$k"
+  prev="${!tv:-}"
+  printf -v "$tv" '%s' "$2"
+  [[ "$2" == "done" || "$2" == "idle" ]] || return 0
+  [[ "$prev" != "done" && "$prev" != "idle" ]] || return 0
+  read_aloud "$CHECKED_NAME" "$k"
 }
 
 # check <address> <mode>: read the terminal and notify as needed. Mode "snap"
 # (the startup snapshot) records escalation notes without announcing them.
 check() {
   local addr="$1" mode="$2" info k bv nv name state kind msg note body
+  CHECKED_NAME=""
   # The address comes from an event and goes to hc as a bare argument, so an
   # address starting with "-" would be read as an option. Real addresses are
   # like t11 or machine/t7.
@@ -148,6 +201,9 @@ check() {
              ((.status.msg // "") | tostring | gsub("[\\r\\n]+"; " ")),
              ((.labels.note // "") | tostring | gsub("[\\r\\n]+"; " ")) ] | join("\u001f")' <<<"$info" 2>/dev/null
   ) || return 0
+  CHECKED_NAME="$name"
+  # What had already finished when the snapshot was taken is not a turn ending.
+  [[ "$mode" != "snap" ]] || printf -v "T_$k" '%s' "$state"
   [[ -n "$name" ]] || name="$addr"
   name="$(capitalise "$name")"
 
@@ -190,17 +246,20 @@ SNAPSHOT_SEEN=""
 # observed) is treated as a snapshot too. Which terminals to look at is decided
 # here; the facts come from check().
 handle() {
-  local line="$1" kind addr snap_mode="event"
+  local line="$1" kind addr turn snap_mode="event"
   CHIMED=""
   [[ -n "$SNAPSHOT_SEEN" ]] || snap_mode="snap"
-  while IFS=$'\t' read -r kind addr; do
+  while IFS=$'\t' read -r kind addr turn; do
     case "$kind" in
       snap)
         check "$addr" "$snap_mode"
         SNAPSHOT_SEEN=1
         ;;
       seen) SNAPSHOT_SEEN=1 ;; # a terminals array, even an empty one, is a snapshot
-      chk) check "$addr" event ;;
+      chk)
+        check "$addr" event
+        [[ -z "$turn" ]] || turn_state "$addr" "$turn"
+        ;;
       gone) forget "$addr" ;;
     esac
   done < <(jq -r '
@@ -211,7 +270,7 @@ handle() {
         elif (($p.type // "") | tostring | test("status"))
           or (($p.data.status.state? // "") == "blocked")
           or (($p.data.state? // "") == "blocked")
-        then "chk\t\($p.terminal)"
+        then "chk\t\($p.terminal)\t\(if $p.type == "status" then ($p.data.status.state? // $p.data.state? // "") else "" end)"
         else empty end
     else
       [.. | .terminals? | arrays] as $lists
