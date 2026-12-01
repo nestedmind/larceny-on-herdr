@@ -1213,12 +1213,15 @@ console.log(panel.mic.phase, argv().slice(2).join(","));'
   [ "${lines[2]}" = "transcribing listen start,listen stop" ]
 }
 
-@test "mic: an agent that leaves the crew while it is being spoken to stops the recording" {
+@test "mic: an agent that leaves the crew while it is being spoken to stops the recording, from a render, where notify throws" {
   run panel_js "$MIC_JS"'
 mic(); calls()[0].resolve(ok); await settle();
-click((cx) => panel.sync([], cx));
-console.log(panel.mic.phase, argv().join(","));'
-  [ "$output" = "transcribing listen start,listen stop" ]
+// sync runs inside the office render, and herdr throws on cx.notify there.
+click((cx) => { const n = cx.notify; cx.notify = () => { throw new Error("notify during render"); }; try { panel.sync([], cx); panel.sync([], cx); } finally { cx.notify = n; } });
+await flush();
+console.log(panel.mic.phase, argv().join(","), JSON.stringify([taskErrors, deadUses]));'
+  [ "$status" -eq 0 ]
+  [ "$output" = "transcribing listen start,listen stop [[],[]]" ]
 }
 
 @test "mic: it is not started while a message is still going out or a full terminal window has the keyboard" {
@@ -1260,4 +1263,28 @@ panel.host.keyboardElsewhere = () => true;
 await say();
 console.log(here, focused, input.text);'
   [ "$output" = "1 1 hi hi" ]
+}
+
+@test "speaking: the line goes under the newest reply of the one being read, in that agent's chat only" {
+  run panel_js '
+const turns = [{ m: { role: "assistant", text: "one" }, key: "a" }, { m: { role: "assistant", text: "two" }, key: "b" }, { m: { role: "user", text: "more" }, key: "c" }];
+const at = () => panel.speakingRow(turns);
+const out = [at()];
+panel.host.speaking = () => "Scofield"; out.push(at());
+panel.host.speaking = () => "maya"; out.push(at());
+panel.host.speaking = () => "scofield"; out.push(panel.speakingRow([turns[2]]));
+console.log(JSON.stringify(out));'
+  [ "$output" = '[-1,1,-1,-1]' ]
+}
+
+@test "speaking: the log follows to the line when it appears, as it does for a new reply" {
+  run panel_js '
+panel.turns = [{ role: "assistant", text: "hello", ts: "" }];
+const theme = new Proxy({}, { get: () => "#808080" });
+const draw = () => { globalThis.SCROLLS = []; click((cx) => panel.render(theme, {}, cx)); return globalThis.SCROLLS.length; };
+const out = [draw(), draw()];
+panel.host.speaking = () => "scofield"; out.push(draw(), draw());
+panel.host.speaking = () => ""; out.push(draw());
+console.log(out.join(" "));'
+  [ "$output" = "1 0 1 0 1" ]
 }

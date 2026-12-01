@@ -167,7 +167,12 @@ export class Panel {
     if (d.events.length) this.feed = pushFeed(this.feed, d.events, clock(new Date()));
     if (!this.address) return;
     const a = crew.find((c) => c.address === this.address);
-    if (this.mic.phase !== "idle" && !crew.some((c) => c.address === this.mic.address)) this.stopMic(cx);
+    // This runs inside a render, where notify throws, so the recording of an agent that left is stopped from a task.
+    const mic = this.mic;
+    if (mic.phase !== "idle" && !mic.left && !crew.some((c) => c.address === mic.address)) {
+      mic.left = true;
+      cx.spawn(async (cx) => { if (this.mic === mic) this.stopMic(cx); });
+    }
     if (!a) { this.address = null; this.agent = null; return; }
     this.agent = a;
     this.blocked = blockedCount(crew);
@@ -769,7 +774,7 @@ export class Panel {
     const top = v_flex().flex_none().gap(8).px(12).pt(12).pb(8)
       .child(head).child(actions).when(!!factRows, (el) => el.child(factRows)).when(!!notice, (el) => el.child(notice));
     const composer = v_flex().flex_none().gap(8).px(12).pt(8).pb(12).border_t(1).border_color(t.border)
-      .when(!!this.error, (el) => el.child(div().text_size(12).text_color(t.blocked).child(this.notSent ? `Not sent: ${this.error} Your message is back in the box.` : this.error)))
+      .when(!!this.error, (el) => el.child(div().text_size(12).text_color(t.blocked).whitespace_normal().child(this.notSent ? `Not sent: ${this.error} Your message is back in the box.` : this.error)))
       .child(this.form(t, raw, why));
     return v_flex().id("panel").relative().size_full().overflow_hidden().gap(0).font_family(FONT).bg(t.canvas).border_l(1).border_color(t.border)
       .on_mouse_down("right", (e, c) => this.rootRight(e, c))
@@ -805,6 +810,28 @@ export class Panel {
       .when(badge > 0, (el) => el.child(div().px(5).h(16).flex().items_center().rounded_full().bg(t.blocked).text_size(11).text_color(t.canvas).child(String(badge))));
   }
 
+  // One of the mod's own icons (icons/), found under herdr-app's mods/ by the name of the office's copy.
+  icon(name, size, color) {
+    return svg(`mods/${this.host.modName ? this.host.modName() : "crew-office"}/icons/${name}.svg`).flex_none().w(size).h(size).text_color(color);
+  }
+
+  // The row of the log the Speaking line goes under: the newest reply of the agent shown, while it is being read. -1 for none.
+  speakingRow(log) {
+    const who = String((this.host.speaking && this.host.speaking()) || "").toLowerCase();
+    if (!who || !this.agent || who !== String(this.agent.rawName || this.agent.name).toLowerCase()) return -1;
+    return log.findLastIndex((r) => r.m.role === "assistant");
+  }
+
+  speakingLine(t) {
+    return h_flex().id("panel-speaking").gap(6).items_center().text_size(12).line_height("16px")
+      .child(this.icon("speaker", 14, t.accent))
+      .child(div().text_color(t.accent).child("Speaking"))
+      .child(h_flex().id("panel-speak-stop").px(6).rounded(4).border_1().border_color(t.border).text_color(t.muted)
+        .cursor_pointer().hover((e) => e.bg(t.hover)).accessibility_label("Stop reading aloud")
+        .on_click((_e, c) => { c.stop_propagation(); this.host.stopSpeaking(c); })
+        .child("■ Stop"));
+  }
+
   // The log, Discord-style: a photo column (the placeholder is a round swatch until #35), the name and time,
   // and every line of text aligned with the name. Matt's turns sit in a shaded band across the panel.
   chatLog(t, a, cx) {
@@ -812,6 +839,7 @@ export class Panel {
     const log = groupLog(shown, a.name, this.person());
     const eyes = seenId(shown);
     let lastChips = "";
+    const speaking = this.speakingRow(log);
     const rows = log.map(({ m, head, key: id }, i) => {
       const who = speaker(m, a.name, this.person());
       const mine = m.role === "user" && !m.launch;
@@ -835,6 +863,7 @@ export class Panel {
           .child(div().text_size(12).line_height("16px").font_semibold().text_color(t.foreground).child(who))
           .child(div().text_size(12).line_height("16px").text_color(m.unsure ? t.blocked : t.muted).child(`${stamp}${viaMark(m)}`))))
         .child(body)
+        .when(i === speaking, (el) => el.child(this.speakingLine(t)))
         .when(chips.length > 0, (el) => el.child(this.chips(chips, m, a.name, t)));
       const row = h_flex().id(key).relative().w_full().gap(pic === 24 ? 8 : 10).px(12)
         .mt(sp.mt).pt(sp.pt).pb(sp.pb).items_start()
@@ -855,7 +884,7 @@ export class Panel {
     // added to or taken off one of the last FOLLOW_ROWS rows makes it taller or shorter and pushes the newest
     // row out of view, so their chips are part of the key too. One on an older row leaves the log where it is.
     // The kit cannot read the scroll offset, so this always jumps.
-    const end = log.length ? `${log[log.length - 1].key}|${lastChips}` : null;
+    const end = log.length ? `${log[log.length - 1].key}|${lastChips}|${speaking}` : null;
     if (end !== this.logEnd && end !== null) {
       this.logEnd = end;
       // The last child is an empty spacer that stands for the gap above the message box, so revealing it
@@ -929,7 +958,7 @@ export class Panel {
   micButton(face, t) {
     const rec = face.icon === "stop";
     const busy = face.icon === "spinner" || this.mic.phase === "starting";
-    const icon = svg(`mods/${this.host.modName ? this.host.modName() : "crew-office"}/icons/${face.icon}.svg`).w(16).h(16).text_color(rec ? t.canvas : t.muted);
+    const icon = this.icon(face.icon, 16, rec ? t.canvas : t.muted);
     return h_flex().id("panel-mic").flex_none().w(30).h(30).items_center().justify_center().rounded(6).border_1()
       .border_color(rec ? t.blocked : t.border).bg(rec ? t.blocked : t.surface).opacity(busy || this.sending ? 0.5 : 1)
       .accessibility_label(face.label).tooltip(face.label)
