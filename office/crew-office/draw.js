@@ -633,12 +633,13 @@ export function glow(d, s, k) {
   return out;
 }
 
-// Where a laptop's deck starts, from the centre of its owner: 8.6, so that its key rows (the middle of them LAP_KEYS_MID
-// in from the deck's near edge) are 10.2 out, as far as a desk's keyboard is from the person at it, and the hands and arms
-// are the same length. The deck goes a little under the person's ring, which is drawn over it.
+// Where a laptop's deck starts, from the centre of its owner: 8.6. The trackpad comes first on it and the key rows after,
+// so the middle of the keys (LAP_KEYS_MID in from the deck's near edge) is 10.675 out, a little further than a desk's keyboard
+// (10.2) and within a desk typist's arm length. The deck goes a little under the person's ring, which is drawn over it.
 const LAP_NEAR = 8.6;
-// The key rows: three of them 0.8 apart from 0.5 in from the deck's near edge, 0.55 deep. Their middle.
-const LAP_KEYS_AT = 0.5;
+// The trackpad is nearest the person (0.15 in, 0.7 deep); the key rows come after it: three of them 0.8 apart from 1 in
+// from the deck's near edge, 0.55 deep. Their middle.
+const LAP_KEYS_AT = 1;
 const LAP_KEYS_MID = LAP_KEYS_AT + (2 * 0.8 + 0.55) / 2;
 
 /**
@@ -657,7 +658,7 @@ function tableGap(t, { x, y, face }) {
 /**
  * A meeting-room laptop's shapes, in world units and drawing order: open, on the table in front of the chair of a person
  * at (x, y) who faces `face`. From the person outwards: the deck (laptopInset from the edge), with three key rows on their
- * side, where their hands are, and the trackpad beyond them; then the lid, its screen strip towards them as on a desk's monitor. The strip, the last
+ * side: the trackpad nearest them, then the key rows, where their hands are; then the lid, its screen strip towards them as on a desk's monitor. The strip, the last
  * shape, shows `screen` (work, perm, q, esc or dim) in a desk screen's colour.
  */
 export function laptopShapes(world, { x, y, face, screen, slide = 0 }) {
@@ -671,8 +672,8 @@ export function laptopShapes(world, { x, y, face, screen, slide = 0 }) {
   const keys = [0, 1, 2].map((i) => box(u0 + LAP_KEYS_AT + i * 0.8, 0.55, -3.5, 7, 0.2, PAL.laptopKey));
   return [
     box(u0, 4.6, -4.5, 9, 0.8, PAL.counterTop),
+    box(u0 + 0.15, 0.7, -1.6, 3.2, 0.3, PAL.laptopKey),
     ...keys,
-    box(u0 + 3, 1.3, -1.6, 3.2, 0.3, PAL.laptopKey),
     box(u0 + 4.6, 2.2, -4.7, 9.4, 0.7, PAL.monitor),
     box(u0 + 4.85, 0.8, -3.8, 7.6, 0.4, screenColour(screen) + screenAlpha(screen)),
   ];
