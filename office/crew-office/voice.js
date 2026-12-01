@@ -54,7 +54,7 @@ export function landText(draft, words) {
 /**
  * How the composer looks for the mic's state. `mic` is { phase: "idle" | "starting" | "listening" | "transcribing",
  * since, address, name, hold (nothing is to be sent by itself) }; `view` is { now, address (the agent shown),
- * landed (words just landed in this box), countdown (null, or { at, address, name } while landed words wait to be sent) }.
+ * landed (words just landed in this box), countdown (null, or { at } while this box's landed words wait to be sent) }.
  * `live` is the line that stands in the message box while the mic is on ("" shows the box itself). `cancel` puts a
  * Cancel link after the hint.
  */
@@ -69,13 +69,11 @@ export function micFace(mic, view) {
   }
   if (mic.phase === "transcribing") {
     return { icon: "spinner", label: "Transcribing", live: "Transcribing…", time: "a few seconds",
-      hint: `${away || "Your words go into the box"} ${mic.hold ? "to check before sending" : `and send after ${SEND_AFTER_MS / 1000} s`}`, sendOff: true };
+      hint: `${away || "Your words go into the box"} ${away || mic.hold ? "to check before sending" : `and send after ${SEND_AFTER_MS / 1000} s`}`, sendOff: true };
   }
-  const count = view.countdown;
-  if (count) {
-    const left = Math.max(1, Math.ceil((SEND_AFTER_MS - (view.now - count.at)) / 1000));
-    // Seen from another chat, the line says who gets the message.
-    return { ...idle, hint: `Sending${count.address === view.address ? "" : ` to ${count.name}`} in ${left} s`, cancel: true };
+  if (view.countdown) {
+    const left = Math.max(1, Math.ceil((SEND_AFTER_MS - (view.now - view.countdown.at)) / 1000));
+    return { ...idle, hint: `Sending in ${left} s`, cancel: true };
   }
   return idle;
 }

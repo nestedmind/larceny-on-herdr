@@ -53,7 +53,7 @@ export class Panel {
     this.mic = { phase: "idle" };
     this.landed = null; // the address whose box words just landed in, until it is edited or sent
     this.landedText = "";
-    // Landed words waiting to be sent: { address, name, agent (whose box), text (the box then), at }, or null.
+    // Landed words waiting to be sent: { address (whose box), text (the box then), at }, or null.
     this.countdown = null;
     this.fetching = false;
     this.fetchedKey = null;
@@ -101,7 +101,7 @@ export class Panel {
 
   select(a, cx) {
     if (this.address !== a.address) {
-      this.countdown = null;
+      this.holdSend(); // another chat: nothing is sent by itself, also not what is still being recorded
       this.menu = null;
       this.rightFor = null;
       this.address = a.address;
@@ -178,12 +178,6 @@ export class Panel {
       mic.left = true;
       mic.hold = true;
       cx.spawn(async (cx) => { if (this.mic === mic) this.stopMic(cx); });
-    }
-    // The countdown keeps its agent's latest record, as it may not be the one shown. It ends if that agent leaves.
-    if (this.countdown) {
-      const to = crew.find((c) => c.address === this.countdown.address);
-      if (to) this.countdown.agent = to;
-      else this.countdown = null;
     }
     if (!a) { this.countdown = null; this.address = null; this.agent = null; return; }
     this.agent = a;
@@ -371,27 +365,28 @@ export class Panel {
     cx.notify();
   }
 
-  // `a` is the agent to send its box to: the one shown, or the countdown's, whose chat may not be open.
-  send(cx, a = this.agent) {
+  send(cx) {
+    const a = this.agent;
     const st = a && this.inputs.get(a.address);
     // While a full-terminal window is open the keyboard belongs to that terminal, never to this box.
     if (!a || !st || this.sending || this.mic.phase !== "idle" || (this.host.busy && this.host.busy())) return;
     const text = st.value().trim();
     if (!text) return;
-    if (this.countdown && this.countdown.address === a.address) this.countdown = null;
+    this.countdown = null;
     const why = sendBlock(a);
-    if (why) { this.sendFailed(a, why); cx.notify(); return; }
-    const shown = this.address === a.address;
+    if (why) { this.error = why; this.notSent = false; cx.notify(); return; }
     this.sending = true;
     this.error = "";
     this.notSent = false;
     const entry = { text };
-    if (shown) this.pending.push(entry);
+    this.pending.push(entry);
     st.set_value("");
-    if (this.landed === a.address) this.landed = null;
+    this.landed = null;
     // Draw the message now, so it shows and the log scrolls to it at once, not when loh has delivered it.
     cx.notify();
-    const mine = shown ? this.owner : null;
+    // The reactions the agent has not heard of go in front of the text, one line each.
+    const included = this.owner.filter((e) => e.gone || !e.told);
+    const c = tellCall(a, this.host.loh(), withReactionLines(this.owner, ownerName(this.person()), text));
     // Only a "failed" call (loh refused, nothing was sent) puts the text back. A call that was cut
     // off may still deliver: keep the message in the log as unconfirmed and say so, so a second Send
     // does not send it twice.
@@ -399,13 +394,8 @@ export class Panel {
       entry.unsure = true;
       this.error = `Not sure ${a.name} got it: the send did not report back and may still go out. Check the log before sending again.`;
     };
+    const began = Date.now();
     cx.spawn(async (cx) => {
-      // The reactions the agent has not heard of go in front of the text, one line each. For an agent whose chat
-      // is not open they are read from its store, after any write still going.
-      const owner = mine || await this.storedReactions(a);
-      const included = owner.filter((e) => e.gone || !e.told);
-      const c = tellCall(a, this.host.loh(), withReactionLines(owner, ownerName(this.person()), text));
-      const began = Date.now();
       // Only a rejection of exec itself says loh could not run. Everything after it is our own
       // handling, outside the try: a failure there must never read as "loh could not run".
       let r = null, rejected = null;
@@ -417,7 +407,8 @@ export class Panel {
         // send still going out: treat that as unconfirmed (rejectOutcome).
         if (rejectOutcome(Date.now() - began) === "failed") {
           this.pending = this.pending.filter((p) => p !== entry);
-          this.sendFailed(a, `could not run loh: ${String(rejected.message || rejected || "").slice(0, 160)}`.trim(), true);
+          this.notSent = true;
+          this.error = `could not run loh: ${String(rejected.message || rejected || "").slice(0, 160)}`.trim();
           st.set_value(text);
         } else {
           unknown();
@@ -426,7 +417,8 @@ export class Panel {
         const outcome = tellOutcome(r);
         if (outcome === "failed") {
           this.pending = this.pending.filter((p) => p !== entry);
-          this.sendFailed(a, tellError(r, a.name), true);
+          this.notSent = true;
+          this.error = tellError(r, a.name);
           st.set_value(text);
         } else if (outcome === "unknown") {
           unknown();
@@ -439,30 +431,9 @@ export class Panel {
     });
   }
 
-  // What the red line says when nothing went out to `a`. `back`: the text had left the box and has been put back.
-  // Under another agent's chat it names whose message and whose box.
-  sendFailed(a, why, back = false) {
-    if (this.address === a.address) { this.error = why; this.notSent = back; return; }
-    const name = displayName(a.name);
-    this.error = `Not sent to ${name}: ${why} Your message is ${back ? "back " : ""}in ${name}'s box.`;
-    this.notSent = false;
-  }
-
-  async storedReactions(a) {
-    const dir = this.reactDir;
-    if (!dir) return [];
-    await this.flushOwner();
-    return readStore(fs, dir, a.rawName, "owner");
-  }
-
-  // The countdown after words land: a render a second, and at its end the same send as the button's. A text that
-  // is no longer what landed is never sent, whether or not the box reported the edit.
-  startCountdown(mic, text, cx) {
-    if (!cx.timer) return;
-    this.countdown = { address: mic.address, name: mic.name, agent: mic.agent, text, at: Date.now() };
-    this.countdownTick(this.countdown, cx);
-  }
-
+  // The countdown after words land in the box on screen: a render a second, and at its end the same send as the
+  // button's. Another chat, a hidden panel or its agent leaving ends it first, so it only ever runs for the chat
+  // shown. A text that is no longer what landed is never sent, whether or not the box reported the edit.
   countdownTick(count, cx) {
     const left = SEND_AFTER_MS - (Date.now() - count.at);
     cx.timer.after(Math.max(0, Math.min(1000, left)), (c) => {
@@ -470,10 +441,7 @@ export class Panel {
       if (Date.now() - count.at < SEND_AFTER_MS) this.countdownTick(count, c);
       else {
         this.countdown = null;
-        if (this.inputs.get(count.address).value() === count.text) {
-          if (this.sending) this.sendFailed(count.agent, "another message was still going out.");
-          else this.send(c, count.agent);
-        }
+        if (this.inputs.get(count.address).value() === count.text) this.send(c);
       }
       try { c.notify(); } catch (_) { /* the view was reloaded or closed */ }
     });
@@ -484,7 +452,7 @@ export class Panel {
     cx.notify();
   }
 
-  // The box is going out of sight: stop the countdown, and start none for a recording still going.
+  // The box is leaving the screen: stop the countdown, and start none for a recording still going.
   holdSend() {
     this.countdown = null;
     if (this.mic.phase !== "idle") this.mic.hold = true;
@@ -579,7 +547,10 @@ export class Panel {
       // The keyboard goes to the box, ready for Enter, but is never taken from a terminal: an Enter meant
       // for the terminal would send the message.
       if (this.address === mic.address && !(this.host.busy && this.host.busy()) && !(this.host.keyboardElsewhere && this.host.keyboardElsewhere())) st.focus();
-      if (!mic.hold) this.startCountdown(mic, text, cx);
+      if (!mic.hold && cx.timer) {
+        this.countdown = { address: mic.address, text, at: Date.now() };
+        this.countdownTick(this.countdown, cx);
+      }
       this.micOff("", cx);
     });
   }

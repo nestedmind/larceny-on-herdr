@@ -1076,7 +1076,7 @@ const m = { phase: "listening", since: 0, address: "t1", name: "Sara" };
 console.log(V.micFace(m, { now: 0, address: "t2" }).hint);
 console.log(V.micFace({ ...m, phase: "transcribing" }, { now: 0, address: "t2" }).hint);'
   [ "${lines[0]}" = "Your words go into Sara's box · stops by itself at 1:00" ]
-  [ "${lines[1]}" = "Your words go into Sara's box and send after 3 s" ]
+  [ "${lines[1]}" = "Your words go into Sara's box to check before sending" ]
 }
 
 @test "mic: each of loh's error words has its own message, and anything else shows loh's line" {
@@ -1459,18 +1459,15 @@ console.log(JSON.stringify([out, sent()]));'
   [ "$output" = '[[["Your words go into the box to check before sending",null,"kept"],["Your words go into the box to check before sending",null,"kept"]],[]]' ]
 }
 
-@test "countdown: an agent that leaves the crew, in its chat or out of it, is sent nothing" {
+@test "countdown: an agent that leaves the crew is sent nothing" {
   run panel_js "$COUNT_JS"'
-const sync = (crew) => click((cx) => { const n = cx.notify; cx.notify = () => { throw new Error("notify during render"); }; try { panel.sync(crew, cx); } finally { cx.notify = n; } });
-await speak(); sync([maya]); await second(5);
-const here = [sent().filter(Boolean), panel.countdown];
-choose(agent); input.text = ""; mic(); let n = calls().length; calls()[n - 1].resolve(ok); await settle(); mic(); choose(maya);
-calls().filter((c) => c.a[1] === "stop").at(-1).resolve({ code: 0, stdout: "gone", stderr: "" }); await settle();
-const started = !!panel.countdown;
-sync([maya]); await second(5);
-console.log(JSON.stringify([here, started, sent(), panel.countdown]));'
+await speak();
+const ran = !!panel.countdown;
+click((cx) => { const n = cx.notify; cx.notify = () => { throw new Error("notify during render"); }; try { panel.sync([maya], cx); } finally { cx.notify = n; } });
+await second(5);
+console.log(JSON.stringify([ran, sent(), panel.countdown]));'
   [ "$status" -eq 0 ]
-  [ "$output" = '[[[],null],true,[],null]' ]
+  [ "$output" = '[true,[],null]' ]
 }
 
 @test "countdown: a recording stopped because its agent left starts none" {
@@ -1495,70 +1492,66 @@ console.log(JSON.stringify([out, sent(), input.text]));'
   [ "$output" = '[[null,null,null,null,null],[],"draft"]' ]
 }
 
-@test "countdown: a recording started in another chat goes to that agent, with its reactions and not the shown agent's" {
-  local d; d="$(react_dir)"
-  printf '[{"id":"a1","emoji":"✅","excerpt":"mine","told":false,"gone":false}]\n' >"$d/scofield.owner.json"
-  printf '[{"id":"m1","emoji":"👍","excerpt":"hers","told":false,"gone":false}]\n' >"$d/maya.owner.json"
-  RDIR="$d" run panel_js "$COUNT_JS"'
-panel.host.reactDir = () => process.env.RDIR;
-panel.host.person = () => "Matt";
-mic(); calls()[0].resolve(ok); await settle();
-choose(maya);
-panel.owner = [{ id: "m1", emoji: "👍", excerpt: "hers", told: false, gone: false }]; panel.ownerFor = "t2";
-mic(); calls().filter((c) => c.a[1] === "stop")[0].resolve({ code: 0, stdout: "for Scofield", stderr: "" }); await settle();
-const hint = face().hint;
-await second(3);
-for (let i = 0; i < 50 && !sent().length; i++) await new Promise((r) => setTimeout(r, 10));
-console.log(hint);
-console.log(JSON.stringify(calls().filter((c) => c.a[0] === "tell").map((c) => c.a)));
-calls().at(-1).resolve(ok);
-for (let i = 0; i < 100; i++) await new Promise((r) => setTimeout(r, 10));
-await settle();
-const fs = await import("node:fs/promises");
-const told = async (n) => JSON.parse(await fs.readFile(`${process.env.RDIR}/${n}.owner.json`, "utf8")).map((e) => e.told);
-console.log(JSON.stringify([panel.agent.rawName, panel.pending.length, panel.inputs.get("t2").text, input.text, await told("scofield"), await told("maya"), panel.owner.map((e) => e.told), panel.error, taskErrors, deadUses]));'
+@test "countdown: a switch while recording or transcribing means none: the words stay in the starting box, also after switching back" {
+  run panel_js "$COUNT_JS"'
+// One recording in the chat of Scofield, with the switch made while listening or while transcribing, and back before or after the words land.
+const run1 = async (when, backFirst) => {
+  choose(agent); input.text = ""; mic(); let n = calls().length; calls()[n - 1].resolve(ok); await settle();
+  if (when === "listening") choose(maya);
+  mic(); if (when === "transcribing") choose(maya);
+  const away = face().hint;
+  if (backFirst) choose(agent);
+  calls()[n].resolve({ code: 0, stdout: "for Scofield", stderr: "" }); await settle();
+  const started = panel.countdown;
+  await second(5); choose(agent); await second(5);
+  return [away, started, input.text, panel.inputs.get("t2").text];
+};
+for (const when of ["listening", "transcribing"]) for (const backFirst of [false, true]) console.log(JSON.stringify(await run1(when, backFirst)));
+console.log(JSON.stringify(sent()));'
   [ "$status" -eq 0 ]
-  [ "${lines[0]}" = "Sending to Scofield in 3 s" ]
-  [ "${lines[1]}" = '[["tell","scofield","(Matt reacted ✅ to your message \"mine\")\nfor Scofield"]]' ]
-  [ "${lines[2]}" = '["maya",0,"","",[true],[false],[false],"",[],[]]' ]
+  for i in 0 1 2 3; do [ "${lines[$i]}" = "[\"Your words go into Scofield's box to check before sending\",null,\"for Scofield\",\"\"]" ]; done
+  [ "${lines[4]}" = '[]' ]
 }
 
-# Words recorded in Scofield's chat that land while Maya's is open.
-AWAY_JS="$COUNT_JS"'
-const away = async () => { mic(); calls()[0].resolve(ok); await settle(); choose(maya); mic(); calls().filter((c) => c.a[1] === "stop")[0].resolve({ code: 0, stdout: "for Scofield", stderr: "" }); await settle(); };
-'
+@test "countdown: words recorded in another chat go to the agent they were recorded for when Send is pressed there" {
+  run panel_js "$COUNT_JS"'
+mic(); calls()[0].resolve(ok); await settle();
+choose(maya);
+mic(); calls()[1].resolve({ code: 0, stdout: "for Scofield", stderr: "" }); await settle(); await second(5);
+click((cx) => panel.send(cx));
+const underMaya = sent();
+choose(agent); click((cx) => panel.send(cx));
+console.log(JSON.stringify([underMaya, sent()]));'
+  [ "$output" = '[[],["tell scofield for Scofield"]]' ]
+}
 
-@test "countdown: a send from another chat that loh refuses puts the text back in its box and says whose it was" {
-  run panel_js "$AWAY_JS"'
-await away(); await second(3);
-calls().at(-1).resolve({ code: 9, stdout: "", stderr: "loh: scofield is blocked on a dialog\n" }); await settle();
-console.log(JSON.stringify([sent(), input.text, panel.inputs.get("t2").text, panel.notSent]));
-console.log(panel.error);'
-  [ "${lines[0]}" = '[["tell scofield for Scofield"],"for Scofield","",false]' ]
-  [ "${lines[1]}" = "Not sent to Scofield: scofield is blocked on a dialog Your message is back in Scofield's box." ]
+@test "countdown: a second recording cancels it, appends its words, and counts down again over the whole box" {
+  run panel_js "$COUNT_JS"'
+await speak("first part"); await second(2);
+mic();
+const cancelled = panel.countdown;
+let n = calls().length; calls()[n - 1].resolve(ok); await settle();
+await second(5);
+const during = sent();
+mic(); calls()[n].resolve({ code: 0, stdout: "second part", stderr: "" }); await settle();
+console.log(JSON.stringify([cancelled, during, input.text, face().hint]));
+await second(3);
+console.log(JSON.stringify(sent()));'
+  [ "$status" -eq 0 ]
+  [ "${lines[0]}" = '[null,[],"first part second part","Sending in 3 s"]' ]
+  [ "${lines[1]}" = '["tell scofield first part second part"]' ]
 }
 
 @test "countdown: an agent now waiting on a dialog is not sent to at 0, and the line says why" {
-  run panel_js "$AWAY_JS"'
-await away();
+  run panel_js "$COUNT_JS"'
+await speak();
 panel.fetching = true; // sync would fetch the shown log, which nothing here answers
-click((cx) => panel.sync([{ ...agent, status: "blocked", kind: "permission" }, maya], cx));
+click((cx) => panel.sync([{ ...agent, status: "blocked", kind: "permission" }], cx));
 await second(3); await settle();
 console.log(JSON.stringify([sent(), input.text]));
 console.log(panel.error);'
-  [ "${lines[0]}" = '[[],"for Scofield"]' ]
-  [[ "${lines[1]}" == "Not sent to Scofield: Scofield is waiting on a permission dialog."* ]]
-}
-
-@test "countdown: with another message still going out at 0, nothing is sent and the line says so" {
-  run panel_js "$AWAY_JS"'
-await away();
-panel.inputs.get("t2").text = "hi Maya"; click((cx) => panel.send(cx));
-await second(3);
-console.log(JSON.stringify([sent(), input.text]));
-console.log(panel.error);'
-  [ "${lines[0]}" = '[["tell maya hi Maya"],"for Scofield"]' ]
-  [ "${lines[1]}" = "Not sent to Scofield: another message was still going out. Your message is in Scofield's box." ]
+  [ "${lines[0]}" = '[[],"ship it"]' ]
+  [[ "${lines[1]}" == "Scofield is waiting on a permission dialog."* ]]
 }
 
 @test "countdown: typed messages start none" {
