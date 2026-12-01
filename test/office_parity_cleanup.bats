@@ -71,7 +71,7 @@ pgid_of() { sed -n 's/^pgid //p' <<<"$output" | head -1; }
   # A wrapper that starts a lingering child and never opens a port.
   printf '#!/bin/sh\nsleep 300 &\nsleep 300\n' >"$BATS_TEST_TMPDIR/fake-chrome"
   chmod +x "$BATS_TEST_TMPDIR/fake-chrome"
-  run env PARITY_CHROME="$BATS_TEST_TMPDIR/fake-chrome" node --input-type=module -e "
+  run env PARITY_CHROME="$BATS_TEST_TMPDIR/fake-chrome" PARITY_CHROME_PORT_WAIT_S=2 node --input-type=module -e "
 import { Chrome } from '$TOOL/chrome.mjs';
 await Chrome.launch({}).catch((e) => console.log('failed: ' + e.message));
 "

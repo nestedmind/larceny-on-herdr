@@ -47,7 +47,10 @@ export class Chrome {
     if (process.env.PARITY_PIDS) appendFileSync(process.env.PARITY_PIDS, proc.pid + "\n");
     const portFile = join(dir, "DevToolsActivePort");
     try {
-    for (let i = 0; i < 100 && !existsSync(portFile); i++) await sleep(100);
+    // A cold Chrome on a busy machine can take over 10 s to open its port, so the wait is long (PARITY_CHROME_PORT_WAIT_S,
+    // default 30 s). It ends early if Chrome has already exited, which no port will follow.
+    const portWait = Number(process.env.PARITY_CHROME_PORT_WAIT_S || 30) * 1000;
+    for (let t = 0; t < portWait && !existsSync(portFile) && proc.exitCode === null && proc.signalCode === null; t += 100) await sleep(100);
     if (!existsSync(portFile)) { throw new Error(`${CHROME} did not open a debugging port`); }
     const port = readFileSync(portFile, "utf8").split("\n")[0];
     let target;
