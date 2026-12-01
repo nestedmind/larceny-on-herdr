@@ -54,12 +54,14 @@ export function landText(draft, words) {
 /**
  * How the composer looks for the mic's state. `mic` is { phase: "idle" | "starting" | "listening" | "transcribing",
  * since, address, name, hold (nothing is to be sent by itself) }; `view` is { now, address (the agent shown),
- * landed (words just landed in this box), countdown (null, or { at } while this box's landed words wait to be sent) }.
+ * landed (words just landed in this box), capped (they came from a recording the 1:00 limit stopped, and wait to be
+ * sent by hand), countdown (null, or { at } while this box's landed words wait to be sent) }.
  * `live` is the line that stands in the message box while the mic is on ("" shows the box itself). `cancel` puts a
  * Cancel link after the hint.
  */
 export function micFace(mic, view) {
-  const idle = { icon: "mic", label: "Speak a message", live: "", time: "", hint: view.landed ? "Check it, then Enter to send" : SEND_HINT, sendOff: false };
+  const check = view.capped ? "Stopped at 1:00 · Enter to send, or record more" : "Check it, then Enter to send";
+  const idle = { icon: "mic", label: "Speak a message", live: "", time: "", hint: view.landed ? check : SEND_HINT, sendOff: false };
   // The words go to the box the recording was started from, which may not be the one on screen.
   const away = mic.address !== view.address ? `Your words go into ${mic.name}'s box` : "";
   if (mic.phase === "starting") return { ...idle, label: "Starting the mic", sendOff: true };

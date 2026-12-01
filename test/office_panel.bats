@@ -1299,7 +1299,7 @@ const maya = { address: "t2", name: "Maya", rawName: "maya", status: "idle", cwd
 const choose = (a) => click((cx) => panel.select(a, cx));
 const sent = () => argv().filter((c) => c.startsWith("tell "));
 const theme = new Proxy({}, { get: () => "#808080" });
-const face = () => V.micFace(panel.mic, { now: Date.now(), address: panel.address, landed: panel.landed === panel.address, countdown: panel.countdown });
+const face = () => V.micFace(panel.mic, { now: Date.now(), address: panel.address, landed: panel.landed === panel.address, capped: panel.landedCapped, countdown: panel.countdown });
 const V = await import("./voice.mjs");
 '
 
@@ -1552,6 +1552,62 @@ console.log(JSON.stringify([sent(), input.text]));
 console.log(panel.error);'
   [ "${lines[0]}" = '[[],"ship it"]' ]
   [[ "${lines[1]}" == "Scofield is waiting on a permission dialog."* ]]
+}
+
+@test "countdown: words from a recording that the 1:00 limit stopped are held, and the line says it stopped at 1:00" {
+  run panel_js "$COUNT_JS"'
+mic(); calls()[0].resolve(ok); await settle();
+await tick(60000);
+const during = face().hint;
+calls()[1].resolve({ code: 0, stdout: "a long one", stderr: "" }); await settle();
+const landed = [panel.countdown, face().hint, !!face().cancel];
+await second(5);
+console.log(JSON.stringify([argv(), during, landed, input.text]));
+// Recording again adds to the held words, and that recording, stopped by a click, counts down over the whole box.
+await speak("and more");
+const again = face().hint;
+await second(3);
+console.log(JSON.stringify([again, sent()]));'
+  [ "$status" -eq 0 ]
+  [ "${lines[0]}" = '[["listen start","listen stop"],"Your words go into the box to check before sending",[null,"Stopped at 1:00 · Enter to send, or record more",false],"a long one"]' ]
+  [ "${lines[1]}" = '["Sending in 3 s",["tell scofield a long one and more"]]' ]
+}
+
+@test "countdown: a click on stop that comes at or after 1:00 is held too, and one just before it counts down" {
+  run panel_js "$COUNT_JS"'
+const stopAt = async (ms) => {
+  input.text = ""; mic(); let n = calls().length; calls()[n - 1].resolve(ok); await settle();
+  clock += ms; mic(); calls()[n].resolve({ code: 0, stdout: "words", stderr: "" }); await settle();
+  return [!!panel.countdown, face().hint];
+};
+console.log(JSON.stringify([await stopAt(60000), await stopAt(59999)]));'
+  [ "$output" = '[[false,"Stopped at 1:00 · Enter to send, or record more"],[true,"Sending in 3 s"]]' ]
+}
+
+@test "countdown: the held words of a 1:00 stop lose the line once edited or sent" {
+  run panel_js "$COUNT_JS"'
+const capped = async () => { mic(); let n = calls().length; calls()[n - 1].resolve(ok); await settle(); await tick(60000); calls()[n].resolve({ code: 0, stdout: "long", stderr: "" }); await settle(); };
+await capped();
+input.text = "long!"; click((cx) => input.handlers.change({}, cx));
+const edited = face().hint;
+input.text = ""; await capped();
+click((cx) => panel.send(cx));
+console.log(JSON.stringify([edited, face().hint, sent()]));'
+  [ "$output" = '["Enter sends · Ctrl+Enter adds a line","Enter sends · Ctrl+Enter adds a line",["tell scofield long"]]' ]
+}
+
+@test "countdown: at 0 nothing is sent if the chat on screen is not the one the words landed in" {
+  run panel_js "$COUNT_JS"'
+await speak();
+const ran = !!panel.countdown;
+choose(maya); const countdown = panel.countdown;
+choose(agent); await speak("again");
+// No path does this today, so it is forced: the shown chat changes with the countdown left running.
+panel.inputs.get("t2").text = "a draft for Maya";
+panel.address = "t2"; panel.agent = maya;
+await second(5);
+console.log(JSON.stringify([ran, countdown, sent()]));'
+  [ "$output" = '[true,null,[]]' ]
 }
 
 @test "countdown: typed messages start none" {

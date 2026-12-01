@@ -53,6 +53,7 @@ export class Panel {
     this.mic = { phase: "idle" };
     this.landed = null; // the address whose box words just landed in, until it is edited or sent
     this.landedText = "";
+    this.landedCapped = false; // those words came from a recording the 1:00 limit stopped
     // Landed words waiting to be sent: { address (whose box), text (the box then), at }, or null.
     this.countdown = null;
     this.fetching = false;
@@ -441,7 +442,8 @@ export class Panel {
       if (Date.now() - count.at < SEND_AFTER_MS) this.countdownTick(count, c);
       else {
         this.countdown = null;
-        if (this.inputs.get(count.address).value() === count.text) this.send(c);
+        // send() sends the box on screen, so that has to be the one the words landed in.
+        if (this.address === count.address && this.inputs.get(count.address).value() === count.text) this.send(c);
       }
       try { c.notify(); } catch (_) { /* the view was reloaded or closed */ }
     });
@@ -527,6 +529,8 @@ export class Panel {
     const mic = this.mic;
     if (mic.phase === "starting") mic.stop = true;
     if (mic.phase !== "listening") return;
+    // The 1:00 limit stopped it, or had by now: Matt may have walked away from it, so nothing is sent by itself.
+    if (Date.now() - mic.since >= MIC_MAX_MS) { mic.capped = true; mic.hold = true; }
     mic.phase = "transcribing";
     cx.notify();
     const c = listenCall("stop", mic.agent, this.host.loh());
@@ -544,6 +548,7 @@ export class Panel {
       this.preNl = null;
       this.landed = mic.address;
       this.landedText = text;
+      this.landedCapped = !!mic.capped;
       // The keyboard goes to the box, ready for Enter, but is never taken from a terminal: an Enter meant
       // for the terminal would send the message.
       if (this.address === mic.address && !(this.host.busy && this.host.busy()) && !(this.host.keyboardElsewhere && this.host.keyboardElsewhere())) st.focus();
@@ -969,7 +974,7 @@ export class Panel {
   // the mic between them. While the mic records or transcribes, a line saying so stands where the box was.
   form(t, a, why) {
     const on = this.focused;
-    const face = micFace(this.mic, { now: Date.now(), address: a.address, landed: this.landed === a.address, countdown: this.countdown });
+    const face = micFace(this.mic, { now: Date.now(), address: a.address, landed: this.landed === a.address, capped: this.landedCapped, countdown: this.countdown });
     const box = face.live ? this.liveBox(face, t) : div().flex_1().min_w(0).min_h(30).rounded(6).bg(t.surface).text_size(14).line_height("20px").text_color(t.foreground)
       .when(on, (el) => el.border_2().border_color(t.accent).px(7).py(3))
       .when(!on, (el) => el.border_1().border_color(t.muted).px(8).py(4))
@@ -986,7 +991,7 @@ export class Panel {
 
   // "Sending in 3 s · Cancel": the hint line, with a link in the style of Copy all.
   countdownLine(face, t) {
-    return h_flex().gap(4).items_center().text_size(11).text_color(t.muted)
+    return h_flex().gap(3).items_center().text_size(11).text_color(t.muted)
       .child(div().child(`${face.hint} ·`))
       .child(div().id("panel-send-cancel").text_color(t.foreground).cursor_pointer().hover((e) => e.text_color(t.accent))
         .on_click((_e, c) => { c.stop_propagation(); this.cancelCountdown(c); }).child("Cancel"));

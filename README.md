@@ -161,7 +161,7 @@ herdr-app check ~/.config/herdr-app/mods/crew-office
 herdr-app do tab.new --name office --mod crew-office
 ```
 
-A message spoken with the chat panel's mic sends by itself: when the words land in the message box, the line under it reads "Sending in 3 s · Cancel". Cancel, any edit, opening another chat, closing the panel or starting the mic again stops it, and nothing is sent. Typed messages wait for Enter. [office/README.md](office/README.md) has the details.
+A message spoken with the chat panel's mic sends by itself: when the words land in the message box, the line under it reads "Sending in 3 s · Cancel". Cancel, any edit, opening another chat, closing the panel or starting the mic again stops it, and nothing is sent. A recording that the 1:00 limit stopped is not sent by itself. Typed messages wait for Enter. [office/README.md](office/README.md) has the details.
 
 After pulling office changes, the open office reloads by itself (herdr-app 0.1.16) and everyone walks back to their starting places. Run `loh office` from inside the workspace only to open the office, to give it new props, when no tab is open, or when the saved tab id is stale: it opens the office in a new tab and closes the old one.
 
