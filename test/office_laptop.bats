@@ -108,20 +108,20 @@ console.log(crew.standLook(sat, { laptop: true, face: "n" }, false, true).laptop
 }
 
 # World units. For a chair facing east, the table edge is 5 east of the person; the numbers are Maya's design.
-@test "an east-facing laptop at a side chair: the deck 5.9 inside the table edge, three key rows by the hinge, the trackpad by the person, the lid beyond with its strip facing them" {
+@test "an east-facing laptop at a side chair: the deck 3.6 inside the table edge, three key rows by the person, the trackpad beyond them, the lid beyond that with its strip facing them" {
   run draw_js '
 const table = { x: 100, y: 40, w: 40, h: 36 };
 const s = draw.laptopShapes({ meetTable: table }, { x: 95, y: 50, face: "e", screen: "work" });
 const r = (v) => +v.toFixed(2);
 console.log(s.map((q) => [r(q.x), r(q.y), r(q.w), r(q.h), q.r, q.fill].join(",")).join("\n"));'
   [ "$status" -eq 0 ]
-  [ "$output" = "105.9,45.5,4.6,9,0.8,#d8dde4
-107.9,46.5,0.55,7,0.2,#b9c1cc
-108.7,46.5,0.55,7,0.2,#b9c1cc
-109.5,46.5,0.55,7,0.2,#b9c1cc
-106.4,48.4,1.3,3.2,0.3,#b9c1cc
-110.5,45.3,2.2,9.4,0.7,#262a35
-110.75,46.2,0.8,7.6,0.4,#3fae69f2" ]
+  [ "$output" = "103.6,45.5,4.6,9,0.8,#d8dde4
+104.1,46.5,0.55,7,0.2,#b9c1cc
+104.9,46.5,0.55,7,0.2,#b9c1cc
+105.7,46.5,0.55,7,0.2,#b9c1cc
+106.6,48.4,1.3,3.2,0.3,#b9c1cc
+108.2,45.3,2.2,9.4,0.7,#262a35
+108.45,46.2,0.8,7.6,0.4,#3fae69f2" ]
 }
 
 @test "the laptop turns with the seat: west, south and north are the east one mirrored and turned onto their own table edges" {
@@ -146,12 +146,12 @@ console.log(local({ x: 145, y: 66, face: "w" }) === east, local({ x: 109, y: 35,
 @test "a chair further from the table has its deck nearer the edge, and never nearer than 0.6" {
   run draw_js '
 const W = { meetTable: { x: 100, y: 40, w: 40, h: 36 } };
-console.log([5, 8, 10, 10.3, 12, 20].map((gap) => +(draw.laptopShapes(W, { x: 100 - gap, y: 50, face: "e", screen: "work" })[0].x - 100).toFixed(2)).join(" "));'
+console.log([5, 6, 7.6, 8, 12, 20].map((gap) => +(draw.laptopShapes(W, { x: 100 - gap, y: 50, face: "e", screen: "work" })[0].x - 100).toFixed(2)).join(" "));'
   [ "$status" -eq 0 ]
-  [ "$output" = "5.9 2.9 0.9 0.6 0.6 0.6" ]
+  [ "$output" = "3.6 2.6 1 0.6 0.6 0.6" ]
 }
 
-@test "every meeting chair's laptop lies on the table in front of that chair, centred on it and clear of the status ring" {
+@test "every meeting chair's laptop lies on the table in front of that chair, centred on it and clear of the person's body" {
   run draw_js '
 const out = [];
 for (const aspect of [0, 1, 3]) {
@@ -164,10 +164,11 @@ for (const aspect of [0, 1, 3]) {
     const x1 = Math.max(...s.map((q) => q.x + q.w)), y1 = Math.max(...s.map((q) => q.y + q.h));
     const inside = x0 >= t.x - 1e-6 && y0 >= t.y - 1e-6 && x1 <= t.x + t.w + 1e-6 && y1 <= t.y + t.h + 1e-6;
     const centred = c.face === "e" || c.face === "w" ? Math.abs((y0 + y1) / 2 - c.y) < 1e-6 : Math.abs((x0 + x1) / 2 - c.x) < 1e-6;
-    // From the centre of the person to the near edge of the laptop, against the outer radius of the ring as drawn.
+    // From the centre of the person to the near edge of the laptop: 8.6 (never nearer, and further only where the chair is
+    // so far from the table that the laptop is at its edge), clear of the body (an ellipse 6.2 at most from the centre). The
+    // ring, which is drawn over the laptop, reaches a little further.
     const near = c.face === "e" ? x0 - c.x : c.face === "w" ? c.x - x1 : c.face === "s" ? y0 - c.y : c.y - y1;
-    const ring = draw.statusRing(c.x, c.y, 1, "#000000").node.props.w[0] / 2;
-    return { ok: inside && centred && Math.abs(near - 10.9) < 1e-6 && near > ring };
+    return { ok: inside && centred && Math.abs(near - 8.6) < 1e-6 && near > 6.2 };
   });
   out.push(chairs.length + ":" + boxes.every((b) => b.ok));
 }
@@ -352,7 +353,7 @@ console.log(+mid(run(chair)).toFixed(2), +mid(run(chair, { lapSlide: -3.4 })).to
   [ "$output" = "0 -3.4 0 0 0" ]
 }
 
-@test "at night each lit laptop pools a little work light 3.4 units past the near edge of its deck, and an unlit one none" {
+@test "at night each lit laptop pools a little work light on its key rows, 1.575 units past the near edge of its deck, and an unlit one none" {
   run draw_js '
 const w = crew.worldFor(["api"]);
 const t = w.meetTable;
@@ -368,10 +369,12 @@ console.log(pools([{ x: t.x + 9, y: t.y - 8, face: "s", screen: "work" }]));
 console.log(pools([{ x: t.x + 31, y: t.y + 46, face: "n", screen: "work" }]));
 console.log("[" + pools([{ x: t.x - 5, y: t.y + 10, face: "e", screen: "dim" }]) + "]", draw.nightLayers(w, [])[1].ops.length > 0);'
   [ "$status" -eq 0 ]
-  [ "${lines[0]}" = "9.3,10,12,0f 9.3,10,8,1a 9.3,10,5,29" ]
-  [ "${lines[1]}" = "30.7,10,12,0f 30.7,10,8,1a 30.7,10,5,29" ]
-  [ "${lines[2]}" = "9,6.3,12,0f 9,6.3,8,1a 9,6.3,5,29" ]
-  [ "${lines[3]}" = "31,31.7,12,0f 31,31.7,8,1a 31,31.7,5,29" ]
+  # East chair: 5 to the edge, the deck 3.6 in, the keys' middle 1.575 further (5.175). Top and bottom chairs here are 8
+  # from the table, so the deck is at its 0.6 inset and the middle at 2.175.
+  [ "${lines[0]}" = "5.18,10,12,0f 5.18,10,8,1a 5.18,10,5,29" ]
+  [ "${lines[1]}" = "34.82,10,12,0f 34.82,10,8,1a 34.82,10,5,29" ]
+  [ "${lines[2]}" = "9,2.17,12,0f 9,2.17,8,1a 9,2.17,5,29" ]
+  [ "${lines[3]}" = "31,33.83,12,0f 31,33.83,8,1a 31,33.83,5,29" ]
   [ "${lines[4]}" = "[] true" ]
 }
 
@@ -425,7 +428,7 @@ const was = raw.map((l) => box(L, l)), placed = draw.placeLaptops(L, raw), now =
 const moved = (i) => [r(now[i].x0 - was[i].x0), r(now[i].y0 - was[i].y0)].join(",");
 console.log(raw.map((l) => l.id + ":" + l.face).join(" "), over(was[0], was[1]), over(now[0], now[1]), moved(0), moved(1), r(now[1].y0 - now[0].y1));'
   [ "$status" -eq 0 ]
-  [ "$output" = "yoda:w sara:n true false 0,-3.4 0,0 1" ]
+  [ "$output" = "yoda:w sara:n true false 0,-3.1 0,0 1" ]
 }
 
 @test "a side laptop by a top chair slides down, and no side laptop slides further than 6" {
@@ -435,7 +438,7 @@ const slideOf = (top) => +(draw.placeLaptops(W, [{ x: 95, y: 50, face: "e", scre
 // A top chair as the office has it (8 from the table), then one close enough that its laptop lies much deeper.
 console.log(slideOf({ x: 109, y: 32, face: "s", screen: "work" }), slideOf({ x: 109, y: 35, face: "s", screen: "work" }));'
   [ "$status" -eq 0 ]
-  [ "$output" = "5.4 6" ]
+  [ "$output" = "3.1 6" ]
 }
 
 @test "at night a blocked laptop pools its own screen's colour, as a desk's blocked screen does" {
@@ -458,8 +461,8 @@ const ys = pool.cmds.filter((c) => c.length > 1).map((c) => c[2]);
 const shapes = draw.laptopShapes(w, laps[0]);
 console.log(+((Math.min(...ys) + Math.max(...ys)) / 2 - t.y).toFixed(2), +(shapes[0].y + shapes[0].h / 2 - t.y).toFixed(2));'
   [ "$status" -eq 0 ]
-  # The pool's centre and the deck's middle, down from the table's top edge: 26 less the slide of 3.4.
-  [ "$output" = "22.6 22.6" ]
+  # The pool's centre and the deck's middle, down from the table's top edge: 26 less the slide of 3.1.
+  [ "$output" = "22.9 22.9" ]
 }
 
 # ---------- name tags at the table (#190) ----------
@@ -500,4 +503,22 @@ const top = (tag) => { const p = { id: "x", name: "x", key: "x", state: "blocked
 console.log(+(top(false) - top(true)).toFixed(2));'
   [ "$status" -eq 0 ]
   [ "$output" = "11" ]
+}
+
+# Ticket #217: at the table the arms are a desk typist's, not stretched across the table edge to a far laptop.
+@test "at every meeting chair a typing person's arms are as long as a desk typist's" {
+  run draw_js "$TABLE_HANDS"'
+// A sleeve is a stroked line: its length from the shoulder to the hand'"'"'s nearest place, in world units.
+const lens = (els) => { const out = []; for (const e of els) walk(e.node, (n) => { if (n.path && n.path.stroke > 0) { const c = n.path.cmds; const a = c[0].slice(1), b = c[c.length - 1].slice(1); out.push(Math.hypot(a[0] - b[0], a[1] - b[1]) / k); } }); return out; };
+const desk = (d) => { const p = { id: "scofield", key: "scofield", name: "scofield", role: "coordinator", place: "desk", desk: d.key, typing: true, state: "working", x: d.seat.x, y: d.seat.y, face: d.side === "n" ? "s" : "n" }; return Math.max(...lens(draw.personEls(p, k, p.face, false, w, true))); };
+const deskLens = w.desks.slice(0, 4).map(desk);
+const chairs = [w.meetSeats.yoda, w.meetSeats.sara, ...w.meetingSpots];
+const table = chairs.map((chair) => {
+  const p = { id: "sara", key: "sara", name: "sara", role: "teacher", place: "meeting", laptop: true, typing: true, state: "working", x: chair.x, y: chair.y, face: chair.face };
+  return Math.max(...lens(draw.personEls(p, k, p.face, false, w, true)));
+});
+const lo = Math.min(...deskLens) - 0.5, hi = Math.max(...deskLens) + 0.5;
+console.log(table.length, table.every((l) => l >= lo && l <= hi), table.map((l) => +l.toFixed(1)).join(" "), "desk", deskLens.map((l) => +l.toFixed(1)).join(" "));'
+  [ "$status" -eq 0 ]
+  [[ "$output" == "8 true "* ]]
 }

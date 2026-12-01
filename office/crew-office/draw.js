@@ -484,7 +484,7 @@ export function floorLayer(world, k, mod = () => "crew-office") {
   const ml = meetLeft(meet);
   mid(meet, () => {
     g.rr(ml + 12, 26, 66, 72, 6, PAL.rugRed); g.rr(ml + 15, 29, 60, 66, 4, PAL.rugIn);
-    [[20, 50], [20, 66], [70, 50], [70, 66], [34, 32], [56, 32], [34, 86], [56, 86]].forEach(([x, y]) => chairDot(g, ml + x, y));
+    [[20, 50], [20, 66], [70, 50], [70, 66], [34, 32], [56, 32], [34, 84], [56, 84]].forEach(([x, y]) => chairDot(g, ml + x, y));
   });
   const mt = world.meetTable;
   g.rr(mt.x, mt.y, mt.w, mt.h, 6, PAL.woodDark);
@@ -633,12 +633,20 @@ export function glow(d, s, k) {
   return out;
 }
 
+// Where a laptop's deck starts, from the centre of its owner: 8.6, so that its key rows (the middle of them LAP_KEYS_MID
+// in from the deck's near edge) are 10.2 out, as far as a desk's keyboard is from the person at it, and the hands and arms
+// are the same length. The deck goes a little under the person's ring, which is drawn over it.
+const LAP_NEAR = 8.6;
+// The key rows: three of them 0.8 apart from 0.5 in from the deck's near edge, 0.55 deep. Their middle.
+const LAP_KEYS_AT = 0.5;
+const LAP_KEYS_MID = LAP_KEYS_AT + (2 * 0.8 + 0.55) / 2;
+
 /**
- * How far into the table, from the edge in front of them, the deck of someone at (x, y) facing `face` starts: 10.9 from
- * their centre, clear of the status ring, and never less than 0.6.
+ * How far into the table, from the edge in front of them, the deck of someone at (x, y) facing `face` starts: LAP_NEAR
+ * from their centre, and never less than 0.6 (so a chair further than that from the table has its deck at the edge).
  */
 function laptopInset(t, at) {
-  return Math.max(0.6, 10.9 - tableGap(t, at));
+  return Math.max(0.6, LAP_NEAR - tableGap(t, at));
 }
 
 // From someone at (x, y) facing `face` to the table edge in front of them.
@@ -648,8 +656,8 @@ function tableGap(t, { x, y, face }) {
 
 /**
  * A meeting-room laptop's shapes, in world units and drawing order: open, on the table in front of the chair of a person
- * at (x, y) who faces `face`. From the person outwards: the deck (laptopInset from the edge), with three key rows along the hinge and
- * the trackpad on their side; then the lid, its screen strip towards them as on a desk's monitor. The strip, the last
+ * at (x, y) who faces `face`. From the person outwards: the deck (laptopInset from the edge), with three key rows on their
+ * side, where their hands are, and the trackpad beyond them; then the lid, its screen strip towards them as on a desk's monitor. The strip, the last
  * shape, shows `screen` (work, perm, q, esc or dim) in a desk screen's colour.
  */
 export function laptopShapes(world, { x, y, face, screen, slide = 0 }) {
@@ -660,11 +668,11 @@ export function laptopShapes(world, { x, y, face, screen, slide = 0 }) {
     if (face === "e" || face === "w") return { x: face === "e" ? t.x + u : t.x + t.w - u - du, y: y + slide + v, w: du, h: dv, r, fill };
     return { x: x + v, y: face === "s" ? t.y + u : t.y + t.h - u - du, w: dv, h: du, r, fill };
   };
-  const keys = [0, 1, 2].map((i) => box(u0 + 2 + i * 0.8, 0.55, -3.5, 7, 0.2, PAL.laptopKey));
+  const keys = [0, 1, 2].map((i) => box(u0 + LAP_KEYS_AT + i * 0.8, 0.55, -3.5, 7, 0.2, PAL.laptopKey));
   return [
     box(u0, 4.6, -4.5, 9, 0.8, PAL.counterTop),
     ...keys,
-    box(u0 + 0.5, 1.3, -1.6, 3.2, 0.3, PAL.laptopKey),
+    box(u0 + 3, 1.3, -1.6, 3.2, 0.3, PAL.laptopKey),
     box(u0 + 4.6, 2.2, -4.7, 9.4, 0.7, PAL.monitor),
     box(u0 + 4.85, 0.8, -3.8, 7.6, 0.4, screenColour(screen) + screenAlpha(screen)),
   ];
@@ -845,8 +853,8 @@ export function personEls(p, k, face, walking, world, rest = false) {
     const at = (f, l) => (across ? [x + ahead * f, y + l] : [x + l, y + ahead * f]);
     let reach = 4.6, slide = 0;
     if (p.laptop) {
-      // The middle of the laptop's key rows, 3.4 in from the near edge of its deck, wherever it has slid to.
-      reach = tableGap(world.meetTable, p) + laptopInset(world.meetTable, p) + 3.4;
+      // The middle of the laptop's key rows, wherever it has slid to: as far out as a desk's keyboard.
+      reach = tableGap(world.meetTable, p) + laptopInset(world.meetTable, p) + LAP_KEYS_MID;
       slide = p.lapSlide || 0;
     } else {
       const d = p.id === "matt" ? world.mattDesk : world.desks.find((q) => q.key === p.desk);
@@ -1033,9 +1041,9 @@ export function nightLayers(world, lit, laptops = []) {
     [[22, "10"], [16, "18"], [11, "24"], [6, "34"]].forEach(([r, al]) => pools.circ(d.cx, y, r, col + al));
   }
   for (const lap of laptops.filter((l) => l.screen !== "dim")) {
-    // Centred 3.4 units past the near edge of the deck.
+    // Centred on the key rows, LAP_KEYS_MID past the near edge of the deck.
     const t = world.meetTable;
-    const u = laptopInset(t, lap) + 3.4;
+    const u = laptopInset(t, lap) + LAP_KEYS_MID;
     const cx = lap.face === "e" ? t.x + u : lap.face === "w" ? t.x + t.w - u : lap.x;
     const cy = lap.face === "s" ? t.y + u : lap.face === "n" ? t.y + t.h - u : lap.y + (lap.slide || 0);
     [[12, "0f"], [8, "1a"], [5, "29"]].forEach(([r, al]) => pools.circ(cx, cy, r, screenColour(lap.screen) + al));

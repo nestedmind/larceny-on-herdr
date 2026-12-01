@@ -595,8 +595,9 @@ export function worldFor(repoNames = [], aspect = 0, names = null) {
     rest: pts("rest", [[418, 200], [458, 200], [418, 252], [458, 252]]),
   };
   // The meeting table's chairs, less the two Yoda and Sara sit in: each faces the table. Kept apart from `spots`, which
-  // is the prototype's.
-  const meetingSpots = [[20, 66, "e"], [70, 66, "w"], [34, 32, "s"], [56, 32, "s"], [34, 86, "n"], [56, 86, "n"]]
+  // is the prototype's. The top and bottom chairs are each 8 from the table, so a laptop on the table is as near to either
+  // as a desk's keyboard is.
+  const meetingSpots = [[20, 66, "e"], [70, 66, "w"], [34, 32, "s"], [56, 32, "s"], [34, 84, "n"], [56, 84, "n"]]
     .map(([x, y, face]) => ({ ...at(meet, meetLeft(meet) + x, y), face }));
   // The meeting table, in world units: the floor draws it, and the laptops lie on its edges.
   const meetTable = { ...at(meet, meetLeft(meet) + 25, 40), w: 40, h: 36 };
