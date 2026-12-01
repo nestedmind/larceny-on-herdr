@@ -108,7 +108,7 @@ console.log(crew.standLook(sat, { laptop: true, face: "n" }, false, true).laptop
 }
 
 # World units. For a chair facing east, the table edge is 5 east of the person; the numbers are Maya's design.
-@test "an east-facing laptop at a side chair: the deck 3.6 inside the table edge, three key rows by the person, the trackpad beyond them, the lid beyond that with its strip facing them" {
+@test "an east-facing laptop at a side chair: the deck 3.6 inside the table edge, the trackpad by the person, three key rows beyond it, the lid beyond that with its strip facing them" {
   run draw_js '
 const table = { x: 100, y: 40, w: 40, h: 36 };
 const s = draw.laptopShapes({ meetTable: table }, { x: 95, y: 50, face: "e", screen: "work" });
@@ -116,10 +116,10 @@ const r = (v) => +v.toFixed(2);
 console.log(s.map((q) => [r(q.x), r(q.y), r(q.w), r(q.h), q.r, q.fill].join(",")).join("\n"));'
   [ "$status" -eq 0 ]
   [ "$output" = "103.6,45.5,4.6,9,0.8,#d8dde4
-104.1,46.5,0.55,7,0.2,#b9c1cc
-104.9,46.5,0.55,7,0.2,#b9c1cc
-105.7,46.5,0.55,7,0.2,#b9c1cc
-106.6,48.4,1.3,3.2,0.3,#b9c1cc
+103.75,48.4,0.7,3.2,0.3,#b9c1cc
+104.6,46.5,0.55,7,0.2,#b9c1cc
+105.4,46.5,0.55,7,0.2,#b9c1cc
+106.2,46.5,0.55,7,0.2,#b9c1cc
 108.2,45.3,2.2,9.4,0.7,#262a35
 108.45,46.2,0.8,7.6,0.4,#3fae69f2" ]
 }
@@ -141,6 +141,29 @@ const east = local({ x: 95, y: 50, face: "e" });
 console.log(local({ x: 145, y: 66, face: "w" }) === east, local({ x: 109, y: 35, face: "s" }) === east, local({ x: 131, y: 81, face: "n" }) === east);'
   [ "$status" -eq 0 ]
   [ "$output" = "true true true" ]
+}
+
+# Ticket #220: Matt's screenshot had the keys nearest the typist and the trackpad between them and the screen.
+@test "at the east, west, top and bottom chairs the trackpad is nearest the typist, then the keys, then the screen farthest" {
+  run draw_js '
+const table = { x: 100, y: 40, w: 40, h: 36 }, W = { meetTable: table };
+// Distance into the table from the edge in front of the person, of a shape'"'"'s near and far sides.
+const span = (at, q) => { const f = at.face; return f === "e" ? [q.x - 100, q.x - 100 + q.w] : f === "w" ? [140 - q.x - q.w, 140 - q.x] : f === "s" ? [q.y - 40, q.y - 40 + q.h] : [76 - q.y - q.h, 76 - q.y]; };
+const order = (at) => {
+  const s = draw.laptopShapes(W, { ...at, screen: "work" });
+  // The parts by what they are, not by their place in the list: the keys are 7 wide, the trackpad 3.2, the lid 9.4.
+  const wide = (q) => (at.face === "e" || at.face === "w" ? q.h : q.w);
+  const of = (w) => s.filter((q) => Math.abs(wide(q) - w) < 1e-6).map((q) => span(at, q));
+  const deck = span(at, s[0]), strip = span(at, s.at(-1));
+  const [pad] = of(3.2), [lid] = of(9.4), [k1, k2, k3] = of(7).sort((a, b) => a[0] - b[0]);
+  const padFirst = pad[1] <= k1[0];
+  const keysFirst = k3[1] <= lid[0] && k1[0] < k2[0] && k2[0] < k3[0];
+  const padOnDeck = pad[0] >= deck[0] && pad[1] <= deck[1];
+  return [padFirst, keysFirst, padOnDeck, strip[0] >= lid[0] && strip[0] > k3[1]].join(":");
+};
+console.log([{ x: 95, y: 50, face: "e" }, { x: 145, y: 66, face: "w" }, { x: 109, y: 35, face: "s" }, { x: 131, y: 81, face: "n" }].map(order).join(" "));'
+  [ "$status" -eq 0 ]
+  [ "$output" = "true:true:true:true true:true:true:true true:true:true:true true:true:true:true" ]
 }
 
 @test "a chair further from the table has its deck nearer the edge, and never nearer than 0.6" {
@@ -353,7 +376,7 @@ console.log(+mid(run(chair)).toFixed(2), +mid(run(chair, { lapSlide: -3.4 })).to
   [ "$output" = "0 -3.4 0 0 0" ]
 }
 
-@test "at night each lit laptop pools a little work light on its key rows, 1.575 units past the near edge of its deck, and an unlit one none" {
+@test "at night each lit laptop pools a little work light on its key rows, 2.075 units past the near edge of its deck, and an unlit one none" {
   run draw_js '
 const w = crew.worldFor(["api"]);
 const t = w.meetTable;
@@ -369,12 +392,12 @@ console.log(pools([{ x: t.x + 9, y: t.y - 8, face: "s", screen: "work" }]));
 console.log(pools([{ x: t.x + 31, y: t.y + 46, face: "n", screen: "work" }]));
 console.log("[" + pools([{ x: t.x - 5, y: t.y + 10, face: "e", screen: "dim" }]) + "]", draw.nightLayers(w, [])[1].ops.length > 0);'
   [ "$status" -eq 0 ]
-  # East chair: 5 to the edge, the deck 3.6 in, the keys' middle 1.575 further (5.175). Top and bottom chairs here are 8
-  # from the table, so the deck is at its 0.6 inset and the middle at 2.175.
-  [ "${lines[0]}" = "5.18,10,12,0f 5.18,10,8,1a 5.18,10,5,29" ]
-  [ "${lines[1]}" = "34.82,10,12,0f 34.82,10,8,1a 34.82,10,5,29" ]
-  [ "${lines[2]}" = "9,2.17,12,0f 9,2.17,8,1a 9,2.17,5,29" ]
-  [ "${lines[3]}" = "31,33.83,12,0f 31,33.83,8,1a 31,33.83,5,29" ]
+  # East chair: 5 to the edge, the deck 3.6 in, the keys' middle 2.075 further (5.675). Top and bottom chairs here are 8
+  # from the table, so the deck is at its 0.6 inset and the middle at 2.675.
+  [ "${lines[0]}" = "5.68,10,12,0f 5.68,10,8,1a 5.68,10,5,29" ]
+  [ "${lines[1]}" = "34.32,10,12,0f 34.32,10,8,1a 34.32,10,5,29" ]
+  [ "${lines[2]}" = "9,2.67,12,0f 9,2.67,8,1a 9,2.67,5,29" ]
+  [ "${lines[3]}" = "31,33.33,12,0f 31,33.33,8,1a 31,33.33,5,29" ]
   [ "${lines[4]}" = "[] true" ]
 }
 
