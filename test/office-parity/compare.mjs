@@ -239,7 +239,10 @@ export const CHECKS = {
       const desk = p.place === "desk" ? deskBy.get(p.desk) : null;
       const room = desk ? L.rooms.find((q) => q.key === desk.room) : p.place === "meeting" && p.face !== "s" ? L.rooms.find((q) => q.kind === "meet") : null;
       const held = (x) => (room ? Math.min(Math.max(x, room.x * k + 2), Math.max(room.x * k + 2, (room.x + room.w) * k - w - 2)) : x);
-      items.push({ p, t, d, w, h, held, up: sideOf(p) === "n" });
+      // The office's rule for the room signs (ticket #206, also not the prototype's): a tag above someone at a top desk goes no
+      // higher than 1 px under the room's sign, which hangs 3 units down and is as high as its text (draw.js roomNameBox).
+      const size = Math.max(7, Math.max(8, Math.min(11, 5 * k)) - 1);
+      items.push({ p, t, d, w, h, held, up: sideOf(p) === "n", under: desk ? 3 * k + size + 5 + 1 : 0 });
     }
     // The prototype's own rules, in its units (u = px a unit here): a 0.6 unit gap, the tag kept 2 units inside the
     // floor's edges, and pulled back inside the bottom edge. One rule here is the office's and not the prototype's,
@@ -256,6 +259,7 @@ export const CHECKS = {
         y = a.up ? hit.y - a.h - 0.6 * k : hit.y + hit.h + 0.6 * k;
       }
       y = Math.max(2 * k, y);
+      if (a.up) y = Math.max(y, a.under);
       placed.push({ x: x0, y, w: a.w, h: a.h });
       const left = a.held(Math.min(Math.max(a.d.x, a.w / 2 + 2 * k), fw - a.w / 2 - 2 * k) - a.w / 2);
       f.px("tags", a.p.id, "x", a.t.x, left);

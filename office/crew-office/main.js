@@ -1317,14 +1317,18 @@ export default class CrewOffice extends View {
       const w = a && room ? Math.min(full, u(room.w) - 4) : full;
       const lo = room ? u(room.x) + 2 : 2, hi = room ? u(room.x + room.w) - w - 2 : u(L.W) - w - 2;
       const left = Math.min(Math.max(lo, u(m.x) - w / 2), Math.max(lo, hi));
-      // An up tag at the meeting table has little room above it, and the room's name and wall screen beside it (see
-      // stackTags' bounds). It stays in the meeting room, unless the room is too narrow to show it clear of the others.
-      const bounds = up && p.place === "meeting" ? { top: u(2), left: u(meet.x) + 2, right: u(meet.x + meet.w) - w - 2, floor: { left: 2, right: u(L.W) - w - 2 } } : undefined;
+      // An up tag, at a top desk or the meeting table, has little room above it: the room's sign is at the top (never
+      // covered: the tag goes no higher than just under it) and, at the table, the wall screen under that (see stackTags'
+      // bounds). It stays in its room, and the meeting room's tag leaves it only if the room is too narrow to show it clear
+      // of the others.
+      const sign = up ? roomNameBox(desk ? L.rooms.find((r) => r.key === desk.room) : meet, k) : null;
+      const under = sign ? sign.y + sign.h + 1 : 0;
+      const bounds = up && p.place === "meeting" ? { top: under, left: u(meet.x) + 2, right: u(meet.x + meet.w) - w - 2, floor: { left: 2, right: u(L.W) - w - 2 } }
+        : up && room ? { top: under, left: lo, right: Math.max(lo, hi) } : undefined;
       return { id: p.id, p, w, h, m, up, bounds, x: left, y: up ? u(m.y - 10) - h : u(m.y + 9) };
     });
     const screen = wallScreen(L);
-    const tops = stackTags(sized.filter((s) => !s.m.walking), [roomNameBox(meet, k),
-      { x: u(screen.x), y: u(screen.y), w: u(screen.w), h: u(screen.h), soft: true }]);
+    const tops = stackTags(sized.filter((s) => !s.m.walking), [{ x: u(screen.x), y: u(screen.y), w: u(screen.w), h: u(screen.h), soft: true }]);
     const tags = sized.map((s) => {
       // Where the tag's corner is from the person, in px.
       const off = s.m.walking ? { x: -s.w / 2, y: u(9) } : { x: tops.x.get(s.id) - u(s.m.x), y: Math.max(u(2), tops.get(s.id)) - u(s.m.y) };

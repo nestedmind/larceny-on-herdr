@@ -293,18 +293,22 @@ console.log(JSON.stringify(g.el().node.kids[0].node.path.cmds[0]));'
   [ "$output" = '["move_to",3,6]' ]
 }
 
-@test "the leads room's name is by its left wall halfway down the pod, and the other rooms' names stay at their corners" {
+@test "the leads, meeting and repo rooms' names are signs at their top middle, and the bottom row's names stay at their corners" {
   run draw_js '
 const world = (await import("./crew.mjs")).worldFor(["api", "web"]);
 const k = 2;
 const out = draw.labels(world, k, 10).map((e) => e.node);
 const find = (text) => out.find((n) => n.kids.includes(text));
-const lead = find("LEADS"), kitchen = find("KITCHEN");
-const wide = (n, text) => text.length * (n.props.h[0] - 5) * 0.62 + 12;
-console.log(lead.props.left[0], lead.props.top[0], kitchen.props.left[0], kitchen.props.top[0]);'
+const sign = (text) => { const n = find(text); return [n.props.left[0], n.props.top[0], n.props.h[0]].join(","); };
+console.log(["API", "WEB", "LEADS", "MEETING"].map(sign).join(" "));
+const kitchen = find("KITCHEN");
+console.log(kitchen.props.left[0], kitchen.props.top[0], out.some((n) => n.kids.includes("api")));'
   [ "$status" -eq 0 ]
-  # 6 in from the leads room's left wall (at 220) and 55 down, at 2 px a unit.
-  [ "$output" = "452 110 204 356" ]
+  # Centred on rooms 110, 110, 150 and 110 wide (at x 0, 110, 220 and 370, so with middles at 55, 165, 295 and 425) and 3
+  # units down, at 2 px a unit; each sign is as wide as its text (size 9: 0.62 an em a letter, and 12 across) and 14 high.
+  # API: 110 - 28.74 / 2, WEB: 330 - 28.74 / 2, LEADS: 590 - 39.9 / 2, MEETING: 850 - 51.06 / 2.
+  [ "${lines[0]}" = "95.63,6,14 315.63,6,14 570.05,6,14 824.47,6,14" ]
+  [ "${lines[1]}" = "204 356 false" ]
 }
 
 @test "every walk between any two desk seats or room spots, as the renderer draws it, crosses a wall only through a door" {

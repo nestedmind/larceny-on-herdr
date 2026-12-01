@@ -488,7 +488,7 @@ export function floorLayer(world, k, mod = () => "crew-office") {
   });
   const mt = world.meetTable;
   g.rr(mt.x, mt.y, mt.w, mt.h, 6, PAL.woodDark);
-  at(meet, 0.5, 0, () => g.rr(ml + 26, 6, 38, 11, 2, PAL.screen));
+  at(meet, 0.5, 0, () => g.rr(ml + WALL.dx, WALL.y, WALL.w, WALL.h, 2, PAL.screen));
   edge(meet, meet.x0 + meet.w0 - 8, 108, () => plant(g, meet.x0 + meet.w0 - 8, 108, 4.5));
   // Matt's desk near the entrance
   const md = world.mattDesk;
@@ -556,45 +556,56 @@ export function agentsRunning(n) {
 
 const labelSize = (k) => Math.max(8, Math.min(11, 5 * k));
 
+// The rooms of the top row: each has its name as a sign at its top middle.
+const SIGNED = ["repo", "leads", "meet"];
+/** How far down the floor, in world units, a top-row room's sign hangs: in the top wall's own band, over its window. */
+export const SIGN_TOP = 3;
+
+/** The text of a room's name as it is drawn: in capitals, whole. */
+export const roomNameText = (r) => r.label.toUpperCase();
+
 /**
- * A room's name (not a repo's chip): where its pill lies, in floor px. It is at the room's top left corner, except the
- * leads room's, which is by its left wall halfway down the pod: the tags of those at the top desks stack upwards from
- * there and the bottom desks' downwards, so none covers it. It goes down with the pod as that room grows taller.
+ * A room's name: where its pill lies, in floor px. In the top row (the repo rooms, the leads room and the meeting room)
+ * it is a sign at the room's top middle, centred, SIGN_TOP units down; one wider than its room is cut to the room's width
+ * (`cut`), and is ended with an ellipsis there. The bottom row's names sit at their corners, as before.
  */
 export function roomNameBox(r, k) {
-  const at = { leads: [6, 55], meet: [6, 20], kitchen: [6, 178], lounge: [8, 161.5], matt: [18, 172], pong: [6, 166], rest: [6, 166] };
-  const [dx, dy] = at[r.kind] || [6, 6];
-  const s = shiftOf(r, 0, r.kind === "leads" ? 0.5 : 0);
   const size = Math.max(7, labelSize(k) - 1);
-  return { x: (r.x0 + dx + s.dx) * k, y: (dy + s.dy) * k, w: pillW(r.label.toUpperCase(), size), h: size + 5, size };
+  const full = pillW(roomNameText(r), size);
+  if (SIGNED.includes(r.kind)) {
+    const w = Math.min(full, Math.max(0, r.w * k - 4));
+    return { x: (r.x + r.w / 2) * k - w / 2, y: SIGN_TOP * k, w, h: size + 5, size, cut: w < full };
+  }
+  const at = { kitchen: [6, 178], lounge: [8, 161.5], matt: [18, 172], pong: [6, 166], rest: [6, 166] };
+  const [dx, dy] = at[r.kind] || [6, 6];
+  const s = shiftOf(r, 0, 0);
+  return { x: (r.x0 + dx + s.dx) * k, y: (dy + s.dy) * k, w: full, h: size + 5, size, cut: false };
 }
 
 export function labels(world, k, crewCount) {
   const out = [];
-  const size = labelSize(k);
   for (const r of world.rooms) {
-    if (r.kind === "repo") { // the repo's chip sits under its pod, which is centred in the room
-      // A long repo name is cut to its room's width.
-      out.push(pill(r.label, r.x + r.w / 2, 100 + shiftOf(r).dy, k, PAL.chip, PAL.chipInk, size, true, r.w * k - 4));
-      continue;
-    }
     const box = roomNameBox(r, k);
-    out.push(pill(r.label.toUpperCase(), box.x / k, box.y / k, k, PAL.label, PAL.labelInk, box.size));
+    out.push(pill(roomNameText(r), box.x / k, box.y / k, k, PAL.label, PAL.labelInk, box.size, false, box.cut ? box.w : Infinity));
   }
   const p = wallScreen(world);
   // "4 agents running" is longer than the "4 on the crew" the screen was drawn for, so the text is sized to fit
   // the screen's 34 usable units (about 0.56 of the text size per character), never above the old 5.
   const said = agentsRunning(crewCount);
   const unit = Math.min(5, 33 / (said.length * 0.56));
-  out.push(div().absolute().left((p.x + 4) * k).top((p.y + (11 - unit) / 2 - 1) * k).text_size(Math.max(5, unit * k)).font_semibold().text_color(PAL.screenInk).whitespace_nowrap().child(said));
+  out.push(div().absolute().left((p.x + 4) * k).top((p.y + (p.h - unit) / 2 - 1) * k).text_size(Math.max(5, unit * k)).font_semibold().text_color(PAL.screenInk).whitespace_nowrap().child(said));
   return out;
 }
+
+// The meeting room's wall screen, in the room's own units: 26 in from the left of the room's plan, hung under the room's sign,
+// clear of it from scale 1 up (the sign is 15 units down at its lowest there) and of the top chairs' tops (27.4).
+const WALL = { dx: 26, y: 17, w: 38, h: 10 };
 
 /** The meeting room's wall screen, where the floor draws it. */
 export function wallScreen(world) {
   const meet = world.rooms.find((r) => r.kind === "meet");
   const s = shiftOf(meet, 0.5, 0);
-  return { x: meetLeft(meet) + 26 + s.dx, y: 6 + s.dy, w: 38, h: 11 };
+  return { x: meetLeft(meet) + WALL.dx + s.dx, y: WALL.y + s.dy, w: WALL.w, h: WALL.h };
 }
 
 // ---------- the moving parts ----------
