@@ -1677,3 +1677,72 @@ input.text = "typed"; click((cx) => input.handlers.change({}, cx));
 console.log(JSON.stringify([panel.countdown || null, (globalThis.TIMERS || []).length, face().hint]));'
   [ "$output" = '[null,0,"Enter sends · Ctrl+Enter adds a line"]' ]
 }
+
+# ---------- remembering each agent's conversation (ticket #188) ----------
+
+# `go(a)` opens an agent's chat, `shows()` is every string the drawn panel holds, `reply(i, turns)` answers the i-th
+# `loh transcript` call, and `agentN(n)` makes another agent.
+KEEP_JS='
+const th = '"$THEME"';
+const go = (a) => click((cx) => panel.select(a, cx));
+const agentN = (n) => ({ address: "t" + n, name: "Agent" + n, rawName: "agent" + n, status: "idle", cwd: "/ws" });
+const strings = (n, out = []) => { for (const k of (n && n.node ? n.node.kids : [])) { if (typeof k === "string") out.push(k); else strings(k, out); } return out; };
+const shows = () => { let root; click((cx) => { root = panel.render(th, {}, cx); }); return strings(root); };
+const loading = () => shows().some((s) => s.startsWith("Loading the conversation"));
+const sync = (crew) => click((cx) => panel.sync(crew, cx));
+const reply = async (i, texts) => { calls()[i].resolve({ code: 0, stdout: JSON.stringify(texts.map((t) => ({ role: "assistant", text: t, ts: "" }))), stderr: "" }); await settle(); };
+'
+
+@test "keep: switching back to a visited agent shows its messages at once, with no Loading, and the fresh copy replaces them" {
+  run panel_js "$KEEP_JS"'
+sync([agent]); await reply(0, ["one"]);
+go(agentN(2)); const first = loading();
+go(agent); const back = [panel.turns.map((m) => m.text), loading()];
+sync([agent]);
+await reply(calls().length - 1, ["one", "two"]);
+console.log(JSON.stringify([first, back, panel.turns.map((m) => m.text), loading(), taskErrors, deadUses]));'
+  [ "$status" -eq 0 ]
+  [ "$output" = '[true,[["one"],false],["one","two"],false,[],[]]' ]
+}
+
+@test "keep: a visited agent with no messages does not show Loading on the way back" {
+  run panel_js "$KEEP_JS"'
+sync([agent]); await reply(0, []);
+go(agentN(2)); go(agent);
+console.log(loading());'
+  [ "$output" = "false" ]
+}
+
+@test "keep: an agent whose terminal ended loses its copy, and a return starts from Loading" {
+  run panel_js "$KEEP_JS"'
+const two = agentN(2);
+sync([agent]); await reply(0, ["one"]);
+go(two); sync([two]);
+console.log(panel.kept.has("t1"));
+go(agent); console.log(panel.turns.length, loading());'
+  [ "${lines[0]}" = "false" ]
+  [ "${lines[1]}" = "0 true" ]
+}
+
+@test "keep: at most the 10 most recent agents are remembered" {
+  run panel_js "$KEEP_JS"'
+const all = Array.from({ length: 14 }, (_, i) => agentN(i + 1));
+sync(all); await reply(0, ["x"]);
+for (let n = 2; n <= 14; n++) { go(all[n - 1]); sync(all); await reply(n - 1, ["x"]); }
+console.log(panel.kept.size, panel.kept.has("t1"), panel.kept.has("t3"), panel.kept.has("t4"), panel.kept.has("t13"), panel.kept.has("t14"));'
+  [ "$output" = "10 false false true true false" ]
+}
+
+@test "keep: a message being sent stays with its agent, and its failure does not show on the agent now on screen" {
+  run panel_js "$KEEP_JS"'
+input.text = "Hey";
+click((cx) => panel.send(cx));
+go(agentN(2));
+const other = [panel.pending.length, panel.error];
+calls()[0].resolve({ code: 9, stdout: "", stderr: "loh: scofield is blocked on a dialog\n" });
+await settle();
+const mid = [panel.pending.length, panel.error, panel.notSent];
+go(agent);
+console.log(JSON.stringify([other, mid, panel.pending.length, panel.error, panel.notSent, input.text]));'
+  [ "$output" = '[[0,""],[0,"",false],0,"scofield is blocked on a dialog",true,"Hey"]' ]
+}
