@@ -450,6 +450,7 @@ export class Panel {
   }
 
   cancelCountdown(cx) {
+    if (!this.countdown) return;
     this.countdown = null;
     cx.notify();
   }
@@ -979,7 +980,10 @@ export class Panel {
       .when(on, (el) => el.border_2().border_color(t.accent).px(7).py(3))
       .when(!on, (el) => el.border_1().border_color(t.muted).px(8).py(4))
       .on_key_down((e, c) => this.key(e, c))
-      .on_mouse_down("right", () => this.pressRight({ kind: "box" }))
+      // A press in the box means Matt wants to edit. Not the textarea's focus event: the box often has the keyboard
+      // already when the words land, and then a click on it is no new focus.
+      .on_mouse_down("left", (_e, c) => this.cancelCountdown(c))
+      .on_mouse_down("right", (_e, c) => { this.pressRight({ kind: "box" }); this.cancelCountdown(c); })
       .child(Textarea.new(this.inputs.get(a.address)).text_size(14).line_height("20px").p(0).border_0());
     const send = h_flex().id("panel-send").flex_none().h(30).px(14).items_center().justify_center().rounded(6).bg(t.solid)
       .text_size(13).font_bold().text_color(t.solid_foreground).opacity(why || this.sending || face.sendOff ? 0.5 : 1)

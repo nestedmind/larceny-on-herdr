@@ -16,13 +16,19 @@ panel_js() {
   mkdir -p "$d/node_modules/gpui-kit" "$d/node_modules/gpui-base" "$d/node_modules/herdr"
   cat > "$d/node_modules/gpui-kit/index.js" <<'JS'
 // An element keeps its id, and its handlers are filed in ON under "<id>:<method>". `when` runs its callback, as in
-// herdr. With OLD_HERDR set there is no on_selection_change, as in a herdr-app before 0.1.18.
+// herdr. With OLD_HERDR set there is no on_selection_change, as in a herdr-app before 0.1.18. It also keeps its
+// children and its press and click handlers (`node`), so a test can press an element and have its parents hear it.
 const el = () => {
   let id = "";
+  const node = { id: "", kids: [], down: {}, click: null };
   const self = new Proxy({}, { get: (_, k) => {
     if (k === "on_selection_change" && globalThis.OLD_HERDR) return undefined;
+    if (k === "node") return node;
     return (...a) => {
-      if (k === "id") id = a[0];
+      if (k === "id") id = node.id = a[0];
+      if (k === "child" || k === "children") node.kids.push(...[a[0]].flat());
+      if (k === "on_mouse_down") node.down[a[0]] = a[1];
+      if (k === "on_click") node.click = a[0];
       if (k === "when" && a[0]) a[1](self);
       if (k === "on_mouse_down") (globalThis.HANDLERS ||= []).push(a);
       if (k === "on_click" || k === "on_hover" || k === "on_selection_change") (globalThis.ON ||= {})[`${id}:${k}`] = a[0];
@@ -40,7 +46,7 @@ globalThis.window ||= { paint_path: el };
 JS
   cat > "$d/node_modules/gpui-base/index.js" <<'JS'
 import { div } from "gpui-kit";
-export const v_flex = div, h_flex = div, Textarea = { new: () => div() };
+export const v_flex = div, h_flex = div, Textarea = { new: () => { const e = div(); e.id("textarea"); return e; } };
 export const TextView = { markdown: (id, src) => { (globalThis.VIEWS ||= []).push([id, src]); const e = div(); e.id(id); return e; } };
 export const TextareaState = { new: () => { const s = { text: "", sets: [], set_value(v) { s.text = v; s.sets.push(v); delete s.sel; }, set_selected_range(r) { s.sel = r; }, selected_range: () => s.sel || { start: s.text.length, end: s.text.length }, replace(v) { const r = s.selected_range(); s.text = s.text.slice(0, r.start) + v + s.text.slice(r.end); s.sel = { start: r.start + v.length, end: r.start + v.length }; }, value: () => s.text, on(e, h) { (s.handlers ||= {})[e] = h; return true; }, focus() {}, set_soft_wrap() {}, set_auto_grow(a, b) { s.grow = [a, b]; } }; return s; } };
 export const ScrollHandle = { new: () => ({ scroll_to_item(i) { (globalThis.SCROLLS ||= []).push(i); } }) };
@@ -1355,6 +1361,61 @@ await second(5);
 console.log(JSON.stringify([sent(), input.text, face().hint, taskErrors, deadUses]));'
   [ "$status" -eq 0 ]
   [ "$output" = '[[],"ship it","Check it, then Enter to send",[],[]]' ]
+}
+
+# `press(id, button)` presses the mouse on the element with that id in a fresh render, as herdr delivers it: the press
+# goes to that element and then to each parent, and a left press that is released there is a click, in the same order.
+PRESS_JS="$COUNT_JS"'
+const pathTo = (n, id) => { if (n.id === id) return [n]; for (const k of n.kids) { const p = k && k.node && pathTo(k.node, id); if (p) return [...p, n]; } return null; };
+const press = (id, button = "left") => {
+  let root; click((cx) => { root = panel.render(theme, {}, cx); });
+  const path = pathTo(root.node, id);
+  if (!path) throw new Error("nothing drawn with the id " + id);
+  for (const pick of [(n) => n.down[button], (n) => button === "left" && n.click]) {
+    let stopped = false;
+    for (const n of path) {
+      const h = pick(n);
+      if (h && !stopped) click((cx) => { cx.stop_propagation = () => { stopped = true; }; h({ button, local_position: { x: 5, y: 5 } }, cx); });
+    }
+  }
+};
+'
+
+@test "countdown: a click in the message box stops it: nothing is sent at 0, and the words stay to be checked" {
+  run panel_js "$PRESS_JS"'
+await speak(); await second();
+const n = globalThis.NOTIFIES;
+press("textarea");
+const redrawn = globalThis.NOTIFIES > n;
+await second(5);
+console.log(JSON.stringify([redrawn, panel.countdown, sent(), input.text, face().hint, !!face().cancel, taskErrors, deadUses]));'
+  [ "$status" -eq 0 ]
+  [ "$output" = '[true,null,[],"ship it","Check it, then Enter to send",false,[],[]]' ]
+}
+
+@test "countdown: a right click in the message box stops it too, and opens the box's menu" {
+  run panel_js "$PRESS_JS"'
+await speak(); await second();
+press("textarea", "right");
+const menu = panel.menu && panel.menu.kind;
+await second(5);
+console.log(JSON.stringify([menu, sent(), input.text, face().hint, taskErrors, deadUses]));'
+  [ "$status" -eq 0 ]
+  [ "$output" = '["box",[],"ship it","Check it, then Enter to send",[],[]]' ]
+}
+
+@test "countdown: a click in the log or on the tabs leaves it running, and it sends at 0" {
+  run panel_js "$PRESS_JS"'
+panel.turns = [{ role: "assistant", text: "Hello", ts: "" }];
+await speak();
+const hints = [];
+for (const [id, button] of [["panel-log", "left"], ["panel-log-end", "left"], ["panel-log-end", "right"], ["tab-activity", "left"], ["panel-activity", "left"], ["tab-chat", "left"]]) {
+  press(id, button); hints.push(face().hint);
+}
+await second(3);
+console.log(JSON.stringify([[...new Set(hints)], sent(), taskErrors, deadUses]));'
+  [ "$status" -eq 0 ]
+  [ "$output" = '[["Sending in 3 s"],["tell scofield ship it"],[],[]]' ]
 }
 
 @test "countdown: typing in the box stops it for good, even when the text is put back as it was" {
