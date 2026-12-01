@@ -2051,6 +2051,7 @@ await ping();
 const click = () => find(render(), "read-aloud").props.on_click[0]({}, cx);
 click(); const a = office.voice; click(); const b = office.voice;
 console.log(a, b, calls.join("|"));
+await new Promise((r) => setImmediate(r));                       // both loh calls are back
 answer.out = "voice on\n"; await ping(); const c = office.voice;
 answer.out = "voice off\n"; await ping();
 console.log(c, office.voice);
@@ -2259,4 +2260,71 @@ await press("read-aloud"); await press("read-aloud"); const clicked = pop() !== 
 answer.out = "voice on\n"; await ping(); answer.out = "voice off\n"; await ping();
 console.log(off.join(" "), clicked, pop() !== undefined);'
   [ "$output" = "false true true true" ]
+}
+
+# The mic driven through the office's own Panel host, with a message box that records focus() calls.
+MIC_OFFICE='
+const ran = []; const answer = { out: "" };
+for (const t of terms()) t.cwd = "/ws/" + t.name;
+globalThis.EXEC_HOOK = (c, a, o) => {
+  if (a[0] === "listen") ran.push(a.join(" ") + "@" + o.cwd);
+  return Promise.resolve({ code: 0, stdout: a[0] === "office-ping" ? answer.out : a[0] === "listen" && a[1] === "stop" ? "spoken words" : "", stderr: "" });
+};
+const flush = async () => { for (let i = 0; i < 8; i++) await new Promise((r) => setImmediate(r)); };
+let focuses = 0, text = "";
+const box = { value: () => text, set_value(v) { text = v; }, set_selected_range() {}, focus() { focuses++; } };
+const sheba = { address: "tsheba", name: "sheba", rawName: "sheba", status: "idle", cwd: "/ws/sheba" };
+const select = () => { office.panel.inputs.set("tsheba", box); office.panel.select(sheba, cx); };
+const say = async () => { office.panel.micClick(cx); await flush(); office.panel.micClick(cx); await flush(); };'
+
+@test "mic: in the office the landed words take the keyboard only when the office's own pane has it, never from a terminal or another pane" {
+  run office_js "$MIC_OFFICE"'
+select();
+const own = { pane: "p1", terminal: null, agent: null };
+const cases = [["office", own], ["terminal", { pane: "p2", terminal: "t5", agent: null }], ["terminal window", { pane: null, terminal: "t5", agent: null }],
+  ["agent pane", { pane: "p3", terminal: null, agent: "t6" }], ["another mod", { pane: "p4", terminal: null, agent: null }], ["unknown", null]];
+globalThis.PANES = [{ pane: "p1", tab: "t", mod: "crew-office", focused: true }, { pane: "p4", tab: "t", mod: "notes" }];
+const out = [];
+for (const [what, f] of cases) { globalThis.FOCUS = f; text = ""; const before = focuses; await say(); out.push(`${what}:${focuses - before}:${text}`); }
+console.log(out.join("|"));'
+  [ "$status" -eq 0 ]
+  [ "$output" = "office:1:spoken words|terminal:0:spoken words|terminal window:0:spoken words|agent pane:0:spoken words|another mod:0:spoken words|unknown:0:spoken words" ]
+}
+
+@test "mic: an office that closes or reloads while recording runs loh listen stop, so no recording is left on" {
+  run office_js "$MIC_OFFICE"'
+const out = [];
+for (const phase of ["idle", "starting", "listening", "transcribing"]) {
+  ran.length = 0;
+  office.panel.mic = phase === "idle" ? { phase } : { phase, address: "tsheba", agent: sheba };
+  office.close(cx);        // not awaited: on a quit only an exec already started is sure to go out
+  out.push(`${phase}:${ran.join(",") || "-"}`);
+}
+console.log(out.join(" | "));'
+  [ "$status" -eq 0 ]
+  [ "$output" = "idle:- | starting:listen stop@/ws/sheba | listening:listen stop@/ws/sheba | transcribing:-" ]
+}
+
+@test "a ping that read loh before a click's own command finished does not undo the click, for Read aloud or Stop" {
+  run office_js "$lights_ping"'
+const flush = async () => { for (let i = 0; i < 8; i++) await new Promise((r) => setImmediate(r)); };
+let written;
+globalThis.EXEC_HOOK = (c, a) => a[0] === "office-ping" ? Promise.resolve({ code: 0, stdout: answer.out, stderr: "" }) : new Promise((r) => { written = () => r({ code: 0, stdout: "", stderr: "" }); });
+const tell = async () => { office.pingAt = 0; render(); await flush(); };
+for (let i = 0; i < 14; i++) render();
+await flush();
+const click = () => find(render(), "read-aloud").props.on_click[0]({}, cx);
+answer.out = "voice off\n"; click(); await tell();          // loh voice on has not written yet
+const during = office.voice;
+written(); await flush(); answer.out = "voice on\n"; await tell();
+const after = office.voice;
+answer.out = "voice off\n"; await tell();                   // a change from a terminal still shows
+console.log(during, after, office.voice);
+answer.out = "voice on\nspeaking sheba\n"; office.stopSpeaking(cx); await tell();
+const stopping = office.speaking;
+written(); await flush(); answer.out = "voice on\nspeaking sucre\n"; await tell();
+console.log(JSON.stringify(stopping), office.speaking);'
+  [ "$status" -eq 0 ]
+  [ "${lines[0]}" = "true true false" ]
+  [ "${lines[1]}" = '"" sucre' ]
 }

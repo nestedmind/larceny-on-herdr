@@ -10,7 +10,7 @@ import { View, div, image } from "gpui-kit";
 import { v_flex, h_flex, h_resizable, resizable_panel } from "gpui-base";
 import { terminals, panes, run, exec, appHome, notify, props, theme, settings, layout, shared, setShared, openOverlay, closeOverlay, focused, window as appWindow } from "herdr";
 import { OFFICE_PING_MS, confettiPieces, pingCall, newToasts, toastStep, toastDismiss, toastPhase, TOAST_SLIDE_MS, seededRand, rallyOf, standLook, MATT_SEAT_HOLD, mattSeatedAt, restAt, screensSeen, snapStay, LIGHTS_KEY, LIGHTS_SEEN_KEY, lightsFrom, lightsSignal, lightsValue, chimeSignal, chimeCall, chimePlayCall, cheerDone, PAD, TYPING_HOLD, aspectOf, doArgs, findNode as findNodeById, entryFor, floorKey, focusArrived, idleMinutesOf, mattTypingAt, newMemory, pickIdleMs, recoveryFor, chatGone, clampPanelW, crewOf, fullTerminalOverlay, termId, modNameOf, modScanCall, resolveModName, holdersAcquire, holdersRelease, panelWidthKey, PANEL_MIN, serialQueue, settingsCall, termHeld, fitScale, fullscreenPlan, restoreSteps, stageBg, layoutCrew, legsOf, prsCall, PRS_EVERY_MS, REPOS_EVERY_MS, lockCall, nextGoal, officePane, pathTo, pickWorkspace, posAt, repoNames, reposCall, crewCall, namesOf, reactDirCall, reactDirOf, stackTags, stageSize, startCall, startPlan, unlockCall, walkChain, WALK_SPEED, workspaceDir, mattOutOf, backCall, hiddenAt, mattOutStep } from "./crew.js";
-import { speakingSignal, stopSpeakingCall, VOICE_PING_MS, voiceCall, voiceSignal } from "./voice.js";
+import { speakingSignal, stopSpeakingCall, listenCall, VOICE_PING_MS, voiceCall, voiceSignal } from "./voice.js";
 import { VoicesPopover } from "./voicespop.js";
 import { BLOCKED, PAL, SLOTS, ball, confettiEls, dogEls, figureBox, floorLayer, floorSvg, floorSvgName, glow, hitBox, labels, laptopEl, mover, nightLayers, personEls, placeLaptops, speakingEl, Layer } from "./draw.js";
 import { imagePath } from "./photos.js";
@@ -211,14 +211,25 @@ export default class CrewOffice extends View {
     // is the name the last ping said is being read, "" for nobody. Each seq counts clicks, as chimeSeq does.
     this.voice = false;
     this.voiceSeq = 0;
+    this.voiceWrites = 0; // `loh voice` calls not back yet: a ping started now may read what they are about to change
     this.speaking = "";
     this.speakSeq = 0;
+    this.speakWrites = 0; // the same for `loh speak stop`
     this.voices = new VoicesPopover({ loh: () => (props() || {}).loh, dir: () => this.chimeDir, avatar: (name, t) => this.panel.avatar(name, 24, t, t.popover), icon: (name, size, color) => this.panel.icon(name, size, color) });
     this.panelW = clampPanelW(null, 1e9);
     this.splitW = 0; // the resizable group's own width, once measured
     this.termOpen = false; // a full-terminal window of this copy is open
     this.termWin = null; // the one this copy opened: { id, agent, loh, at, seen }
-    this.panel = new Panel({ loh: () => (props() || {}).loh, terminal: (a, cx) => this.open(a, cx), fullTerminal: (a, cx) => this.fullTerminal(a, cx), busy: () => this.termOpen, photos: () => (props() || {}).photos, typed: (cx) => this.typed(cx), width: () => this.panelW, person: () => (this.names && this.names.person) || "", reactDir: () => this.reactDir, emojiScale: () => (props() || {}).emojiScale, modName: () => MOD, speaking: () => this.speaking, stopSpeaking: (cx) => this.stopSpeaking(cx) });
+    this.panel = new Panel({ loh: () => (props() || {}).loh, terminal: (a, cx) => this.open(a, cx), fullTerminal: (a, cx) => this.fullTerminal(a, cx), busy: () => this.termOpen, keyboardElsewhere: () => !this.hasKeyboard(), photos: () => (props() || {}).photos, typed: (cx) => this.typed(cx), width: () => this.panelW, person: () => (this.names && this.names.person) || "", reactDir: () => this.reactDir, emojiScale: () => (props() || {}).emojiScale, modName: () => MOD, speaking: () => this.speaking, stopSpeaking: (cx) => this.stopSpeaking(cx) });
+  }
+
+  // Whether the keyboard is on the office's own pane now: not on a terminal, an agent block or any other pane. When
+  // herdr cannot say, it counts as elsewhere. Words that land from the mic take the keyboard only if this holds.
+  hasKeyboard() {
+    try {
+      const f = focused();
+      return !!f && !f.terminal && !f.agent && !!f.pane && (panes() || []).some((p) => p.pane === f.pane && p.mod === MOD);
+    } catch (_) { return false; }
   }
 
   // Full terminal: the agent's own terminal over the whole herdr window (an overlay window: a slim bar
@@ -534,6 +545,10 @@ export default class CrewOffice extends View {
       return;
     }
     FLOORS.delete(this.floorId);
+    // A recording must not run on with no office to show it. The words are dropped: there is no box left for them.
+    // Started before any await, so it goes out on a quit too.
+    const mic = this.panel && this.panel.mic;
+    if (mic && (mic.phase === "starting" || mic.phase === "listening")) this.runQuiet(listenCall("stop", mic.agent, (props() || {}).loh));
     const f = this.fs;
     if (!f) return;
     this.fs = null;
@@ -748,6 +763,7 @@ export default class CrewOffice extends View {
     this.pingAt = now;
     this.chimeDir = dir;
     const seq = this.chimeSeq, voiceSeq = this.voiceSeq, speakSeq = this.speakSeq;
+    const voiceSettled = !this.voiceWrites, speakSettled = !this.speakWrites;
     this.wakeIn(every);
     // The ping says what the office shows, and its answer carries the choice of `loh office lights on|off`; one not seen
     // yet is applied as the button would. The continuation runs in cx.spawn with its own cx: the render's is dead by then.
@@ -756,10 +772,10 @@ export default class CrewOffice extends View {
       let r = null;
       try { r = await exec(c.cmd, c.args, c.options); } catch (_) { /* loh is missing: the desktop notices stay on */ }
       const voice = r && r.code === 0 ? voiceSignal(r.stdout) : null;
-      if (voice !== null && voice !== this.voice && voiceSeq === this.voiceSeq) { this.voice = voice; cx.notify(); }
+      if (voice !== null && voice !== this.voice && voiceSettled && voiceSeq === this.voiceSeq) { this.voice = voice; cx.notify(); }
       // A ping that fails says nothing of a voice, so the mark does not stay up on its word.
       const speaking = r && r.code === 0 ? speakingSignal(r.stdout) : "";
-      if (speaking !== this.speaking && speakSeq === this.speakSeq) { this.speaking = speaking; cx.notify(); }
+      if (speaking !== this.speaking && speakSettled && speakSeq === this.speakSeq) { this.speaking = speaking; cx.notify(); }
       const chime = r && r.code === 0 ? chimeSignal(r.stdout) : null;
       if (chime !== null && chime !== this.chime && seq === this.chimeSeq) { this.chime = chime; cx.notify(); }
       const sig = r && r.code === 0 ? lightsSignal(r.stdout, this.lightsSeen) : null;
@@ -970,7 +986,9 @@ export default class CrewOffice extends View {
   setVoice(on, cx) {
     this.voice = !!on;
     this.voiceSeq++;
-    this.runQuiet(voiceCall(this.voice, { cwd: this.chimeDir }, (props() || {}).loh));
+    this.voiceWrites++;
+    // Once loh has it, pings already out are older than it too.
+    this.runQuiet(voiceCall(this.voice, { cwd: this.chimeDir }, (props() || {}).loh), () => { this.voiceWrites--; this.voiceSeq++; });
     if (cx) cx.notify();
   }
 
@@ -978,13 +996,14 @@ export default class CrewOffice extends View {
   stopSpeaking(cx) {
     this.speaking = "";
     this.speakSeq++;
-    this.runQuiet(stopSpeakingCall({ cwd: this.chimeDir }, (props() || {}).loh));
+    this.speakWrites++;
+    this.runQuiet(stopSpeakingCall({ cwd: this.chimeDir }, (props() || {}).loh), () => { this.speakWrites--; this.speakSeq++; });
     if (cx) cx.notify();
   }
 
-  // Run loh and let a failure be: the next ping shows what it holds.
-  runQuiet(c) {
-    try { exec(c.cmd, c.args, c.options).catch(() => {}); } catch (_) { /* loh is missing */ }
+  // Run loh and let a failure be: the next ping shows what it holds. `done` runs once the call is over, however it went.
+  runQuiet(c, done = () => {}) {
+    try { exec(c.cmd, c.args, c.options).then(done, done); } catch (_) { done(); /* loh is missing */ }
   }
 
   // Ask for another render one tick on, once.
