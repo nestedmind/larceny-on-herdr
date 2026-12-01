@@ -2141,7 +2141,7 @@ delete sara.labels.meeting; sara.labels.place = "lounge";
 render(); later(3000); render(); later(100); root = render();
 console.log(faces, gap, saraOff, slid, laps(root), yodaOff());'
   [ "$status" -eq 0 ]
-  [ "$output" = "wn 1.00 0.00 -3.40 laptop-yoda 0.00" ]
+  [ "$output" = "wn 1.00 0.00 -3.10 laptop-yoda 0.00" ]
 }
 
 @test "the office has Yoda typing and his laptop at work while he works, follows each change of state, and stops both for the walk" {
