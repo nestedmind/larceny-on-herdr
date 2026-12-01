@@ -53,6 +53,22 @@ printf 'chime %s\n' "$(chime_setting "$root")"
 # The Read aloud switch, as "voice <on|off>", and, only while a voice plays,
 # "speaking <name>" (the office draws the speaking mark and the Stop line).
 printf 'voice %s\n' "$(voice_setting "$root")"
+# The wake word's marks are read before the speaking mark, in the order they are
+# handed on (the listener writes thinking before it drops listening, and the
+# player writes speaking before it drops thinking), so a ping made during a hand
+# over has one of the two, never neither.
+listening="$(listening_name "$root")"
+thinking="$(thinking_names "$root")"
 speaking="$(speaking_name "$root")"
 [[ -z "$speaking" ]] || printf 'speaking %s\n' "$speaking"
+# The wake word, only while it is on: "wake-word on" while it listens,
+# "wake-word down" when no listener runs (the office's Listening mark).
+wake="$(wake_state "$root")"
+[[ "$wake" == off ]] || printf 'wake-word %s\n' "$wake"
+# The marks of a message said by wake word: "listening <name>" while it is
+# heard, and "thinking <name>" for each agent that has one to answer.
+[[ -z "$listening" ]] || printf 'listening %s\n' "$listening"
+while IFS= read -r name; do
+  [[ -z "$name" ]] || printf 'thinking %s\n' "$name"
+done <<<"$thinking"
 exit 0

@@ -68,9 +68,15 @@ Voice (all on this machine; Linux with PipeWire):
                        Exit 0, or exit 1 for a voice that is not installed
   loh voices --installed
                        print "<she|he> <voice>" per installed voice. Exit 0
+  loh wake-word on     listen for "<name>, <message>" with no window open.
+                       Exit 0 once listening, else exit 1 and one line on
+                       stderr: no-mic, no-engine
+  loh wake-word off    stop listening. Exit 0
+  loh wake-word status print on, off or "on (not listening)". Exit 0.
+                       It is off until switched on
   A usage error is exit 2. Any other failure is exit 1 and a "loh: ..." line.
   loh office-ping also prints voice on|off and, while a voice plays,
-  speaking <name>.
+  speaking <name>; while the wake word is on, wake-word on|down.
 EOF
 }
 

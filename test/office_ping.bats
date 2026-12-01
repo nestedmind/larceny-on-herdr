@@ -87,6 +87,20 @@ office_open_in() {
   [ "$output" = $'chime off\nvoice off' ]
 }
 
+@test "office-ping says nothing of a wake word that is off, and on or down when it is on" {
+  LOH_WORKSPACE="$WS" run "$LOH" office-ping
+  [[ "$output" != *wake-word* ]]
+  echo on >"$WS/.loh/wake-word"
+  LOH_WORKSPACE="$WS" run "$LOH" office-ping
+  [ "${lines[-1]}" = "wake-word down" ]
+  mkdir -p "$WS/.loh/wake"
+  exec 9>"$WS/.loh/wake/worker.lock"
+  flock 9
+  LOH_WORKSPACE="$WS" run "$LOH" office-ping 9>&-
+  [ "${lines[-1]}" = "wake-word on" ]
+  exec 9>&-
+}
+
 @test "office-ping prints the chime line beside the lights line" {
   echo "off 123" >"$WS/.loh/office-lights"
   echo off >"$WS/.loh/chime"

@@ -96,6 +96,60 @@ release() { local f="${D:?}/hold"; rm -f "$f"; }
   wait_for 5 grep -q '^end|again$' "$D/play.log"
 }
 
+# The thinking mark of a spoken message (#201): "<time> reading" once the reply
+# is queued, which the player takes down as the reply starts.
+think() { mkdir -p "$WS/.loh/thinking"; echo "$2" >"$WS/.loh/thinking/$1"; }
+
+@test "the reply starting to play takes the thinking mark down, after the speaking mark is up" {
+  fake pw-play <<'SH'
+printf '%s|%s\n' "$(cat "$WS/.loh/speaking")" "$(ls "$WS/.loh/thinking")" >>"$D/order.log"
+printf 'end|x\n' >>"$D/play.log"
+SH
+  think amy "123 reading"
+  think sara "123 reading"
+  loh_v speak amy hi
+  all_done 1
+  [ "$(cat "$D/order.log")" = "amy|sara" ]
+}
+
+@test "while a voice plays, speak/current.txt holds what it says, and is gone after" {
+  fake pw-play <<'SH'
+cat "$WS/.loh/speak/current.txt" >>"$D/order.log"
+printf 'end|x\n' >>"$D/play.log"
+SH
+  loh_v speak amy "Tell Sucre, stop."
+  all_done 1
+  [ "$(cat "$D/order.log")" = "Tell Sucre, stop." ]
+  [ ! -e "$WS/.loh/speak/current.txt" ]
+}
+
+@test "a voice does not take down the mark of a message still waiting for its reply" {
+  think amy 123
+  loh_v speak amy "an earlier reply"
+  loh_v speak loh "sent to Amy"
+  all_done 2
+  [ -f "$WS/.loh/thinking/amy" ]
+}
+
+@test "a reply that cannot be voiced, or has nothing to say, takes the thinking mark down" {
+  fake piper <<<'exit 1'
+  think amy "123 reading"
+  loh_v speak amy hi
+  wait_for 10 test ! -e "$WS/.loh/thinking/amy"
+  think amy "123 reading"
+  loh_v speak amy '`only code`'
+  [ ! -e "$WS/.loh/thinking/amy" ]
+}
+
+@test "speak stop takes down the marks of replies it drops, not of messages still waiting" {
+  think amy "123 reading"
+  think sara 123
+  mkdir -p "$WS/.loh/speak"
+  loh_v speak stop
+  [ ! -e "$WS/.loh/thinking/amy" ]
+  [ -f "$WS/.loh/thinking/sara" ]
+}
+
 @test "speak stop with nothing playing succeeds" {
   run loh_v speak stop
   [ "$status" -eq 0 ]

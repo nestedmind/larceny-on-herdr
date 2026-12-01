@@ -27,6 +27,34 @@ setup() {
   unset HC_TERMINAL_ID
 }
 
+# a_listener: a stand-in for the wake word's listener: it holds its lock in its
+# own process group.
+a_listener() {
+  mkdir -p "$WS/.loh/wake"
+  echo on >"$WS/.loh/wake-word"
+  setsid flock "$WS/.loh/wake/worker.lock" sleep 30 </dev/null >/dev/null 2>&1 3>&- &
+  echo $! >"$WS/.loh/wake/worker.pid"
+  sleep 0.3
+}
+listener_runs() { ! flock -n "$WS/.loh/wake/worker.lock" true; }
+
+@test "down --all closes the microphone of the wake word and keeps its setting" {
+  a_listener
+  run "$LOH" down --all
+  [ "$status" -eq 0 ]
+  run listener_runs
+  [ "$status" -ne 0 ]
+  [ "$(cat "$WS/.loh/wake-word")" = on ]
+}
+
+@test "down without --all leaves the wake word listening" {
+  a_listener
+  run "$LOH" down
+  [ "$status" -eq 0 ]
+  listener_runs
+  kill -KILL -- "-$(cat "$WS/.loh/wake/worker.pid")"
+}
+
 @test "down kills only this crew's coders" {
   run "$LOH" down
   [ "$status" -eq 0 ]

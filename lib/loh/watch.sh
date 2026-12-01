@@ -24,7 +24,10 @@
 # Read aloud: while `loh voice` is on, a turn that ends here and answered a
 # message from Matt (terminal, office panel or Discord) has its final message
 # read in that agent's voice with `loh speak`; messages between agents are not
-# read. `loh transcript --turn` says which turns are Matt's. A turn ends at a
+# read. A start of `loh watch` starts the listener of `loh wake-word` again if
+# it is on and not running, and each turn end settles the thinking mark of a
+# message said by wake word (read_aloud below), with Read aloud on or off.
+# `loh transcript --turn` says which turns are Matt's. A turn ends at a
 # status event of done or idle (done turning into idle is Matt looking, not a
 # new turn), or when the step label changes to idle (the plugin's Stop hook,
 # hooks/status-card.sh): while a background task runs, the status stays working
@@ -134,21 +137,32 @@ capitalise() {
 key_of() { printf '%s' "${1//[^A-Za-z0-9]/_}"; }
 
 forget() {
-  local k
+  local k nm
   k="$(key_of "$1")"
+  # An agent whose terminal has ended is not thinking about anything.
+  nm="NM_$k"
+  [[ -z "$open_root" || ! "${!nm:-}" =~ ^[a-z0-9][a-z0-9._-]*$ ]] || thinking_done "$open_root" "${!nm}"
+  printf -v "$nm" '%s' ""
   printf -v "B_$k" '%s' ""
   printf -v "N_$k" '%s' ""
   printf -v "T_$k" '%s' ""
   printf -v "S_$k" '%s' ""
 }
 
-# read_aloud <name> <key>: read the final message of <name>'s last turn, if Read
-# aloud is on and the turn was Matt's. It runs in the background, one at a time
-# for a terminal (fd 6, which `loh speak` must not inherit: its player lives on).
+# read_aloud <name> <key>: a turn of <name>'s has ended. Read its final message,
+# if Read aloud is on and the turn was Matt's, and settle the thinking mark of a
+# message said by wake word (thinking_names in common.sh): once the turn that
+# took the message is over, the mark is left to the player when the reply is
+# queued to be read, and taken down when nothing is. It runs in the background,
+# one at a time for a terminal (fd 6, which `loh speak` must not inherit: its
+# player lives on).
 read_aloud() {
-  local name="$1" said="$open_root/.loh/speak/said-$2" info="" try=0 tries="${LOH_TURN_TRIES:-6}" id text seen=""
+  local name="$1" said="$open_root/.loh/speak/said-$2" info="" try=0 tries="${LOH_TURN_TRIES:-6}" id text="" seen=""
+  local voice mark since="" reading="" delivered="" mic=""
   [[ -n "$open_root" && "$name" =~ ^[a-z0-9][a-z0-9._-]*$ ]] || return 0
-  [[ "$(voice_setting "$open_root")" == on ]] || return 0
+  voice="$(voice_setting "$open_root")"
+  mark="$open_root/.loh/thinking/$name"
+  [[ "$voice" == on || -f "$mark" ]] || return 0
   mkdir -p "$open_root/.loh/speak" || return 0
   if command -v flock >/dev/null 2>&1; then
     exec 6>>"$said.lock"
@@ -163,15 +177,36 @@ read_aloud() {
     ((try < tries)) || break
     sleep 0.5
   done
-  id="$(jq -r '.id // ""' <<<"$info" 2>/dev/null)" || return 0
-  [[ ! -f "$said" ]] || read -r seen <"$said" || true
-  [[ -n "$id" && "$id" != "$seen" ]] || return 0
-  printf '%s\n' "$id" >"$said"
-  text="$(jq -r --argjson fresh "${LOH_REPLY_FRESH:-120}" \
-    'select(.matt == true and .age <= $fresh) | .text' <<<"$info" 2>/dev/null)" || return 0
+  # The turn that took the spoken message is over: the session holds one from the
+  # time of the mark on (with 2 s of slack), and nothing is still going on.
+  [[ ! -f "$mark" ]] || read -r since reading _ <"$mark" || true
+  if [[ "$since" =~ ^[0-9]+$ && -z "$reading" ]] &&
+    jq -e --argjson since "$since" '.open != true and (.spoken // 0) >= $since - 2' <<<"$info" >/dev/null 2>&1; then
+    delivered=1
+  fi
+  if [[ "$voice" == on ]]; then
+    id="$(jq -r '.id // ""' <<<"$info" 2>/dev/null)" || return 0
+    [[ ! -f "$said" ]] || read -r seen <"$said" || true
+    if [[ -n "$id" && "$id" != "$seen" ]]; then
+      printf '%s\n' "$id" >"$said"
+      text="$(jq -r --argjson fresh "${LOH_REPLY_FRESH:-120}" \
+        'select(.matt == true and .age <= $fresh) | .text' <<<"$info" 2>/dev/null)" || text=""
+      mic="$(jq -r '.mic // false' <<<"$info" 2>/dev/null)" || mic=""
+    fi
+  fi
+  if [[ -n "$delivered" ]]; then
+    # Before `loh speak`: its player may start at once.
+    if [[ -n "$text" && "$mic" == true ]]; then
+      printf '%s reading\n' "$since" >"$mark"
+    else
+      thinking_done "$open_root" "$name"
+    fi
+  fi
   [[ -n "$text" ]] || return 0
-  LOH_WORKSPACE="$open_root" "$LOH_ROOT/bin/loh" speak "$name" "$text" >/dev/null 6>&- ||
+  LOH_WORKSPACE="$open_root" "$LOH_ROOT/bin/loh" speak "$name" "$text" >/dev/null 6>&- || {
+    thinking_read "$open_root" "$name"
     echo "loh: could not read ${name}'s reply aloud" >&2
+  }
 }
 
 # turn_state <address> <state>: note the state a status event carries, which is
@@ -227,6 +262,10 @@ check() {
              ((.labels.note // "") | tostring | gsub("[\\r\\n]+"; " ")) ] | join("\u001f")' <<<"$info" 2>/dev/null
   ) || return 0
   CHECKED_NAME="$name"
+  printf -v "NM_$k" '%s' "$name"
+  if [[ "$state" == gone && -n "$open_root" && "$name" =~ ^[a-z0-9][a-z0-9._-]*$ ]]; then
+    thinking_done "$open_root" "$name"
+  fi
   # What had already finished when the snapshot was taken is not a turn ending.
   if [[ "$mode" == "snap" ]]; then
     printf -v "T_$k" '%s' "$state"
@@ -310,6 +349,12 @@ handle() {
         ($lists[] | .[] | .address? | strings | "snap\t\(.)")
     end' <<<"$line" 2>/dev/null || true)
 }
+
+# The wake word's setting survives a restart; its listener is started again here.
+if [[ -n "$open_root" && "$(wake_setting "$open_root")" == on ]]; then
+  LOH_WORKSPACE="$open_root" "$LOH_ROOT/bin/loh" wake-word resume >/dev/null ||
+    echo "loh: the wake word could not start listening again" >&2
+fi
 
 delay=1
 n=0

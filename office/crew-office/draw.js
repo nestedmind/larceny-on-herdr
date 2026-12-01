@@ -766,6 +766,36 @@ const swing = (k, skin, a, id, cx, cy, ax, ay, rev) => {
     .loop("top", { from: (fy - 1.6) * k, to: (ty - 1.6) * k, period: 534 });
 };
 
+// The marks of a spoken message (`loh wake-word`) stand where the speaking mark does, as it does: the listening mark
+// while the message is heard, a thinking bubble until the reply is read, then speakingEl.
+function wakeMark(p, k, world, id, tail, parts) {
+  if (p.state === "blocked" && (p.kind || "other") !== "other") return null;
+  const B = BOX, x = B + 7, y = B - 15 - liftOf(p, world);
+  const g = new Layer(k, 0, 0, 2 * B, 2 * B);
+  tail(g, x, y);
+  const box = (px, py, w, h) => div().absolute().left((x + px) * k).top((y + py) * k).w(w * k).h(h * k);
+  return div().id(`${id}-${p.id}`).absolute().left(-B * k).top(-B * k).w(2 * B * k).h(2 * B * k).child(g.el()).children(parts(box));
+}
+
+/** The listening mark: the speech bubble's shape with a microphone that pulses. */
+export function listeningEl(p, k, world) {
+  return wakeMark(p, k, world, "listen", (g, x, y) => bubble(g, x, y, "", PAL.chip, PAL.chip, k), (box) => [
+    box(-1.2, -4, 2.4, 4.6).id(`listen-${p.id}-mic`).rounded(1.2 * k).bg(PAL.screenInk).loop("opacity", { from: 0.45, to: 1, period: 700 }),
+    box(-0.35, 1.2, 0.7, 1.3).bg(PAL.screenInk),
+    box(-1.7, 2.3, 3.4, 0.7).bg(PAL.screenInk),
+  ]);
+}
+
+/** The thinking bubble: a cloud with two small puffs under it in place of a pointer, and three dots that come and go. */
+export function thinkingEl(p, k, world) {
+  return wakeMark(p, k, world, "think", (g, x, y) => {
+    g.rr(x - 5.5, y - 5, 11, 8.4, 4.2, PAL.chip);
+    g.circ(x - 2.6, y + 4.8, 1.3, PAL.chip);
+    g.circ(x - 4.2, y + 7, 0.8, PAL.chip);
+  }, (box) => [0, 1, 2].map((i) => box(-3.4 + i * 2.7, -1.5, 1.4, 1.4).id(`think-${p.id}-dot${i}`).rounded(0.7 * k).bg(PAL.screenInk)
+    .loop("opacity", { from: 0.25, to: 1, period: 600 + i * 180 })));
+}
+
 /** The status ring round a person: a rounded_full div with a border, which herdr draws smoothly (a stroked arc is not anti-aliased). Its line is 1.5 units wide, centred 8.4 from the person. */
 export function statusRing(x, y, k, colour) {
   const R = 8.4 + 0.75;
