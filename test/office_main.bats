@@ -65,7 +65,7 @@ export const window = () => ({ fullscreen: false });
 export const focused = () => globalThis.FOCUS || null;
 EOF
   echo '{"type":"module"}' > "$d/package.json"
-  for f in crew draw panel chat photos reactions main; do sed -E 's#from "\./([a-z]+)\.js"#from "./\1.mjs"#' "$(mod_dir)/$f.js" > "$d/$f.mjs"; done
+  for f in crew draw panel chat photos reactions voice voicespop main; do sed -E 's#from "\./([a-z]+)\.js"#from "./\1.mjs"#' "$(mod_dir)/$f.js" > "$d/$f.mjs"; done
   cat > "$d/run.mjs" <<EOF
 const { default: Office } = await import("./main.mjs");
 const timers = [];
@@ -2003,4 +2003,328 @@ render(); later(3000); render(); later(100); root = render();
 console.log(faces, gap, saraOff, slid, laps(root), yodaOff());'
   [ "$status" -eq 0 ]
   [ "$output" = "wn 1.00 0.00 -3.40 laptop-yoda 0.00" ]
+}
+
+# ---- voice: Read aloud, the speaking mark and the Voices screen (ticket #180) ----
+
+@test "the ping's voice and speaking lines are read, and the switch and Stop run loh in the agent's folder" {
+  command -v node >/dev/null || skip "node not installed"
+  local d="$BATS_TEST_TMPDIR/voice"
+  mkdir -p "$d"
+  for f in voice chat; do sed -E 's#from "\./([a-z]+)\.js"#from "./\1.mjs"#' "$(mod_dir)/$f.js" > "$d/$f.mjs"; done
+  cat > "$d/run.mjs" <<'JS'
+import { voiceSignal, speakingSignal, voiceCall, stopSpeakingCall } from "./voice.mjs";
+const j = (v) => JSON.stringify(v);
+console.log([voiceSignal("chime on\nvoice on\n"), voiceSignal("voice off\n"), voiceSignal("voice loud"), voiceSignal(""), voiceSignal(null)].map(j).join(" "));
+console.log([speakingSignal("voice on\nspeaking sheba\n"), speakingSignal("voice on\n"), speakingSignal("speaking \n"), speakingSignal("speaking two words\n"), speakingSignal(null)].map(j).join(" "));
+console.log(j(voiceCall(true, { cwd: "/ws" }, "/x/loh")));
+console.log(j(stopSpeakingCall(null, null)));
+JS
+  run bash -c "cd '$d' && node run.mjs"
+  [ "${lines[0]}" = 'true false null null null' ]
+  [ "${lines[1]}" = '"sheba" "" "" "" ""' ]
+  [ "${lines[2]}" = '{"cmd":"/x/loh","args":["voice","on"],"options":{"cwd":"/ws","timeout":5000}}' ]
+  [ "${lines[3]}" = '{"cmd":"loh","args":["speak","stop"],"options":{"timeout":5000}}' ]
+}
+
+@test "Read aloud sits beside Lights and Chime, off at first, and Voices sits beside it, on or off" {
+  run office_js "$lights_ping"'
+for (let i = 0; i < 14; i++) render();
+const ids = () => find(render(), "totals").kids.map((k) => (k && k.node ? id(k.node) : undefined)).filter(Boolean).join(",");
+const label = () => find(render(), "read-aloud").kids.join("");
+console.log(label()); console.log(ids());
+answer.out = "chime on\nvoice on\n"; await ping();
+console.log(label()); console.log(ids());'
+  [ "$status" -eq 0 ]
+  [ "${lines[0]}" = "🔊 Read aloud on" ]
+  [[ "${lines[1]}" == *lights,chime,read-aloud,voices,fullscreen* ]]
+  [ "${lines[2]}" = "🔇 Read aloud off" ]
+  [[ "${lines[3]}" == *lights,chime,read-aloud,voices,fullscreen* ]]
+}
+
+@test "a click on Read aloud runs loh voice on|off, a terminal change shows within one ping, and an older ping does not undo a click" {
+  run office_js "$lights_ping"'
+const calls = [];
+const hook = globalThis.EXEC_HOOK;
+globalThis.EXEC_HOOK = (c, a, o) => { if (a[0] === "voice") calls.push(a.join(" ") + "@" + o.cwd); return hook(c, a, o); };
+await ping();
+const click = () => find(render(), "read-aloud").props.on_click[0]({}, cx);
+click(); const a = office.voice; click(); const b = office.voice;
+console.log(a, b, calls.join("|"));
+await new Promise((r) => setImmediate(r));                       // both loh calls are back
+answer.out = "voice on\n"; await ping(); const c = office.voice;
+answer.out = "voice off\n"; await ping();
+console.log(c, office.voice);
+let release;
+globalThis.EXEC_HOOK = (x, args) => args[0] === "office-ping" ? new Promise((r) => { release = () => r({ code: 0, stdout: "voice off\n", stderr: "" }); }) : Promise.resolve({ code: 0, stdout: "", stderr: "" });
+office.pingAt = 0; render(); click(); release(); for (let i = 0; i < 4; i++) await Promise.resolve();
+console.log(office.voice);'
+  [ "$status" -eq 0 ]
+  [ "${lines[0]}" = "true false voice on@/ws/scofield|voice off@/ws/scofield" ]
+  [ "${lines[1]}" = "true false" ]
+  [ "${lines[2]}" = "true" ]
+}
+
+@test "while Read aloud is on or someone is speaking the office pings every 2 s, so the mark keeps up; else every 5 s" {
+  run office_js "$lights_ping"'
+let pings = 0;
+const hook = globalThis.EXEC_HOOK;
+globalThis.EXEC_HOOK = (c, a, o) => { if (a[0] === "office-ping") pings++; return hook(c, a, o); };
+const count = async (ms) => { const before = pings; later(ms); render(); for (let i = 0; i < 4; i++) await Promise.resolve(); return pings - before; };
+await ping();
+console.log(await count(2000), await count(3000));
+answer.out = "voice on\n"; await ping();
+console.log(await count(1999), await count(1));
+answer.out = "voice off\nspeaking sheba\n"; await ping();
+console.log(await count(2000));'
+  [ "${lines[0]}" = "0 1" ]
+  [ "${lines[1]}" = "0 1" ]
+  [ "${lines[2]}" = "1" ]
+}
+
+MARK='
+const mark = (root, who) => find(root, "speak-" + who);
+const marked = (root) => all(root.node).map(id).filter((i) => /^speak-[a-z]+$/.test(i || "")).join(",");
+for (let i = 0; i < 14; i++) render();'
+
+@test "speaking: a mark stands over the one being read, above the night layers, and goes when the voice ends" {
+  run office_js "$lights_ping$MARK"'
+const before = marked(render());
+answer.out = "voice on\nspeaking Sheba\n"; await ping();
+office.lights = false;
+for (let i = 0; i < 30; i++) render();
+const root = render();
+const floor = find(root, "floor").kids.map((k) => k && k.node).filter(Boolean);
+const at = floor.findIndex((n) => all(n).some((x) => id(x) === "speak-sheba"));
+const lastFigure = floor.map((n) => /^m-/.test(id(n) || "")).lastIndexOf(true);
+const night = floor.findIndex((n, i) => i > lastFigure && !id(n));
+const during = marked(root);
+answer.out = "voice on\n"; await ping();
+console.log(JSON.stringify(before), during, at > night && night > lastFigure, JSON.stringify(marked(render())));'
+  [ "$status" -eq 0 ]
+  [ "$output" = '"" speak-sheba true ""' ]
+}
+
+@test "speaking: a question or a permission bubble wins over the mark, which comes once the bubble is gone" {
+  run office_js "$lights_ping$MARK"'
+answer.out = "voice on\nspeaking sheba\n";
+const out = [];
+for (const kind of ["question", "permission", "other"]) {
+  terms()[1].status = { state: "blocked", kind }; await ping();
+  const a = render(); out.push(`${kind}:${office.crewNow[1].kind}:${marked(a) || "none"}`);
+}
+terms()[1].status = "working"; await ping();
+out.push(marked(render()));
+console.log(out.join(" "));'
+  [ "$status" -eq 0 ]
+  [ "$output" = "question:question:none permission:permission:none other:other:speak-sheba speak-sheba" ]
+}
+
+@test "speaking: a ping that fails clears the mark, so it never stays up with no voice" {
+  run office_js "$lights_ping$MARK"'
+answer.out = "voice on\nspeaking sheba\n"; await ping();
+const a = marked(render());
+globalThis.EXEC_HOOK = () => Promise.resolve({ code: 1, stdout: "", stderr: "x" }); await ping();
+console.log(a, JSON.stringify(marked(render())), office.voice);'
+  [ "$output" = 'speak-sheba "" true' ]
+}
+
+@test "speaking: the panel is told who speaks, and its Stop runs loh speak stop and takes the mark down at once" {
+  run office_js "$lights_ping$MARK"'
+const calls = [];
+const hook = globalThis.EXEC_HOOK;
+globalThis.EXEC_HOOK = (c, a, o) => { if (a[0] === "speak") calls.push(a.join(" ") + "@" + o.cwd); return hook(c, a, o); };
+answer.out = "voice on\nspeaking sheba\n"; await ping(); render();
+const told = office.panel.host.speaking();
+office.panel.host.stopSpeaking(cx);
+console.log(told, JSON.stringify(office.panel.host.speaking()), JSON.stringify(marked(render())), calls.join("|"));'
+  [ "$output" = 'sheba "" "" speak stop@/ws/scofield' ]
+}
+
+@test "loh voices output is read, each voice gets a readable name, and a change of She or He picks a free voice of that kind" {
+  command -v node >/dev/null || skip "node not installed"
+  local d="$BATS_TEST_TMPDIR/voices"
+  mkdir -p "$d"
+  for f in voice chat; do sed -E 's#from "\./([a-z]+)\.js"#from "./\1.mjs"#' "$(mod_dir)/$f.js" > "$d/$f.mjs"; done
+  cat > "$d/run.mjs" <<'JS'
+import { parseVoices, parseInstalled, voiceLabel, voiceForGender, voicesCall, setVoiceCall, sampleCall } from "./voice.mjs";
+const j = (v) => JSON.stringify(v);
+console.log(j(parseVoices("scofield he en_US-ryan\njunk\namy she en_GB-jenny_dioco\nx they y\n")), j(parseVoices(null)));
+console.log(j(parseInstalled("she en_US-amy\nhe en_US-ryan\nshe en_US-lessac\nshe en_US-lessac\nnope\n")));
+console.log(["en_US-ryan", "en_GB-northern_english_male", "en_GB-jenny_dioco", "en_US-hfc_female-medium", "odd"].map(voiceLabel).join(" | "));
+const rows = [{ name: "a", gender: "he", voice: "r" }, { name: "b", gender: "she", voice: "s1" }];
+const inst = { she: ["s1", "s2"], he: ["r"] };
+console.log(voiceForGender(rows, inst, "a", "she"), voiceForGender(rows, { she: ["s1"], he: [] }, "a", "she"), j(voiceForGender(rows, { she: [], he: [] }, "a", "she")));
+for (const c of [voicesCall(false, { cwd: "/ws" }, "/x/loh"), voicesCall(true, null, null), setVoiceCall("amy", "she", "en_US-amy", null, null), sampleCall("amy", null, null)]) console.log(c.args.join("/"));
+JS
+  run bash -c "cd '$d' && node run.mjs"
+  [ "${lines[0]}" = '[{"name":"scofield","gender":"he","voice":"en_US-ryan"},{"name":"amy","gender":"she","voice":"en_GB-jenny_dioco"}] []' ]
+  [ "${lines[1]}" = '{"she":["en_US-amy","en_US-lessac"],"he":["en_US-ryan"]}' ]
+  [ "${lines[2]}" = 'Ryan · US | Northern English · GB | Jenny · GB | Hfc · US | odd' ]
+  [ "${lines[3]}" = 's2 s1 ""' ]
+  [ "${lines[4]}" = 'voices' ]
+  [ "${lines[5]}" = 'voices/--installed' ]
+  [ "${lines[6]}" = 'voices/amy/she/en_US-amy' ]
+  [ "${lines[7]}" = "speak/amy/Hi, I'm Amy. This is how my replies sound." ]
+}
+
+# A fake `loh` that keeps the voices as #179's does: bare `voices` prints them, three more arguments set one.
+VOICES='
+const held = { scofield: "he en_US-ryan", amy: "she en_GB-jenny_dioco" };
+const installed = "he en_US-ryan\nhe en_GB-alan\nshe en_GB-jenny_dioco\nshe en_US-amy\n";
+const ran = []; let setFails = "";
+for (const t of terms()) t.cwd = "/ws/" + t.name;
+globalThis.EXEC_HOOK = (c, a, o) => {
+  const done = (stdout, code = 0, stderr = "") => Promise.resolve({ code, stdout, stderr });
+  if (a[0] === "office-ping") return done(answer.out);
+  if (a[0] === "voices" || a[0] === "speak" || a[0] === "voice") ran.push(a.join(" ") + "@" + o.cwd);
+  if (a[0] !== "voices") return done("");
+  if (a.length === 1) return done(Object.entries(held).map(([n, v]) => n + " " + v).join("\n") + "\n");
+  if (a[1] === "--installed") return done(installed);
+  if (setFails) return done("", 1, setFails);
+  held[a[1]] = a[2] + " " + a[3]; return done("");
+};
+const answer = { out: "voice on\n" };
+const flush = async () => { for (let i = 0; i < 8; i++) await new Promise((r) => setImmediate(r)); };
+const ping = async () => { office.pingAt = 0; render(); await flush(); };
+const ev = { stop_propagation() {}, notify() {} };
+const press = async (name) => { const n = find(render(), name); if (!n) throw new Error("no " + name); n.props.on_click[0]({}, { ...cx, ...ev }); await flush(); };
+const words = (n) => all(n).flatMap((x) => x.kids.filter((k) => typeof k === "string"));
+const pop = () => find(render(), "voices-pop");
+const row = (name) => words(find(render(), "voice-row-" + name)).filter((w) => w !== "▾").join("|");
+for (let i = 0; i < 14; i++) render();
+await ping();'
+
+@test "Voices opens a popover that lists each agent with She or He and their voice, as loh holds them, and Done closes it" {
+  run office_js "$VOICES"'
+const shut = pop();
+await press("voices");
+console.log(shut === undefined, pop() !== undefined, ran.join("|"));
+console.log(row("scofield")); console.log(row("amy"));
+await press("voices-done"); const a = pop();
+await press("voices"); await press("voices"); const b = pop();
+await press("voices");
+find(render(), "root").props.on_key_down[0]({ key: "escape", modifiers: {} }, ev);
+console.log(a === undefined, b === undefined, pop() === undefined);'
+  [ "$status" -eq 0 ]
+  [ "${lines[0]}" = "true true voices@/ws/scofield|voices --installed@/ws/scofield" ]
+  [[ "${lines[1]}" == *"Scofield|He|Ryan · US"* ]]
+  [[ "${lines[2]}" == *"Amy|She|Jenny · GB"* ]]
+  [ "${lines[3]}" = "true true true" ]
+}
+
+@test "the voice menu lists only the installed voices of that kind, and a pick is set through loh voices and read back" {
+  run office_js "$VOICES"'
+await press("voices"); ran.length = 0;
+await press("voice-pick-scofield");
+const options = all(pop().node || pop()).map(id).filter((i) => /^voice-opt-/.test(i || ""));
+console.log(options.join(","));
+await press("voice-opt-scofield-en_GB-alan");
+console.log(ran.join("|"));
+console.log(row("scofield"), find(render(), "voice-opt-scofield-en_GB-alan") === undefined);
+ran.length = 0;
+await press("voice-gender-scofield"); await press("voice-opt-scofield-she");
+console.log(ran[0], "/", row("scofield"));'
+  [ "$status" -eq 0 ]
+  [ "${lines[0]}" = "voice-opt-scofield-en_US-ryan,voice-opt-scofield-en_GB-alan" ]
+  [ "${lines[1]}" = "voices scofield he en_GB-alan@/ws/scofield|voices@/ws/scofield|voices --installed@/ws/scofield" ]
+  [[ "${lines[2]}" == *"Scofield|He|Alan · GB"*"true" ]]
+  [[ "${lines[3]}" == "voices scofield she en_US-amy@/ws/scofield / "*"Scofield|She|Amy · US"* ]]
+}
+
+@test "the sample button plays that agent's voice through loh speak" {
+  run office_js "$VOICES"'
+await press("voices"); ran.length = 0;
+await press("voice-play-amy");
+console.log(ran.join("|"));'
+  [ "$output" = "speak amy Hi, I'm Amy. This is how my replies sound.@/ws/scofield" ]
+}
+
+@test "when loh refuses a voice the popover says why and shows what loh still holds" {
+  run office_js "$VOICES"'
+await press("voices"); setFails = "loh: no such voice\n";
+await press("voice-pick-scofield"); await press("voice-opt-scofield-en_GB-alan");
+console.log(words(find(render(), "voices-error")).join(""));
+console.log(row("scofield"));'
+  [ "$status" -eq 0 ]
+  [ "${lines[0]}" = "Voice didn't work: no such voice" ]
+  [[ "${lines[1]}" == *"Scofield|He|Ryan · US"* ]]
+}
+
+@test "Voices opens with Read aloud off, and switching Read aloud, from the button or a terminal, leaves it open" {
+  run office_js "$VOICES"'
+answer.out = "voice off\n"; await ping();
+await press("voices");
+const off = [office.voice, pop() !== undefined];
+await press("read-aloud"); await press("read-aloud"); const clicked = pop() !== undefined;
+answer.out = "voice on\n"; await ping(); answer.out = "voice off\n"; await ping();
+console.log(off.join(" "), clicked, pop() !== undefined);'
+  [ "$output" = "false true true true" ]
+}
+
+# The mic driven through the office's own Panel host, with a message box that records focus() calls.
+MIC_OFFICE='
+const ran = []; const answer = { out: "" };
+for (const t of terms()) t.cwd = "/ws/" + t.name;
+globalThis.EXEC_HOOK = (c, a, o) => {
+  if (a[0] === "listen") ran.push(a.join(" ") + "@" + o.cwd);
+  return Promise.resolve({ code: 0, stdout: a[0] === "office-ping" ? answer.out : a[0] === "listen" && a[1] === "stop" ? "spoken words" : "", stderr: "" });
+};
+const flush = async () => { for (let i = 0; i < 8; i++) await new Promise((r) => setImmediate(r)); };
+let focuses = 0, text = "";
+const box = { value: () => text, set_value(v) { text = v; }, set_selected_range() {}, focus() { focuses++; } };
+const sheba = { address: "tsheba", name: "sheba", rawName: "sheba", status: "idle", cwd: "/ws/sheba" };
+const select = () => { office.panel.inputs.set("tsheba", box); office.panel.select(sheba, cx); };
+const say = async () => { office.panel.micClick(cx); await flush(); office.panel.micClick(cx); await flush(); };'
+
+@test "mic: in the office the landed words take the keyboard only when the office's own pane has it, never from a terminal or another pane" {
+  run office_js "$MIC_OFFICE"'
+select();
+const own = { pane: "p1", terminal: null, agent: null };
+const cases = [["office", own], ["terminal", { pane: "p2", terminal: "t5", agent: null }], ["terminal window", { pane: null, terminal: "t5", agent: null }],
+  ["agent pane", { pane: "p3", terminal: null, agent: "t6" }], ["another mod", { pane: "p4", terminal: null, agent: null }], ["unknown", null]];
+globalThis.PANES = [{ pane: "p1", tab: "t", mod: "crew-office", focused: true }, { pane: "p4", tab: "t", mod: "notes" }];
+const out = [];
+for (const [what, f] of cases) { globalThis.FOCUS = f; text = ""; const before = focuses; await say(); out.push(`${what}:${focuses - before}:${text}`); }
+console.log(out.join("|"));'
+  [ "$status" -eq 0 ]
+  [ "$output" = "office:1:spoken words|terminal:0:spoken words|terminal window:0:spoken words|agent pane:0:spoken words|another mod:0:spoken words|unknown:0:spoken words" ]
+}
+
+@test "mic: an office that closes or reloads while recording runs loh listen stop, so no recording is left on" {
+  run office_js "$MIC_OFFICE"'
+const out = [];
+for (const phase of ["idle", "starting", "listening", "transcribing"]) {
+  ran.length = 0;
+  office.panel.mic = phase === "idle" ? { phase } : { phase, address: "tsheba", agent: sheba };
+  office.close(cx);        // not awaited: on a quit only an exec already started is sure to go out
+  out.push(`${phase}:${ran.join(",") || "-"}`);
+}
+console.log(out.join(" | "));'
+  [ "$status" -eq 0 ]
+  [ "$output" = "idle:- | starting:listen stop@/ws/sheba | listening:listen stop@/ws/sheba | transcribing:-" ]
+}
+
+@test "a ping that read loh before a click's own command finished does not undo the click, for Read aloud or Stop" {
+  run office_js "$lights_ping"'
+const flush = async () => { for (let i = 0; i < 8; i++) await new Promise((r) => setImmediate(r)); };
+let written;
+globalThis.EXEC_HOOK = (c, a) => a[0] === "office-ping" ? Promise.resolve({ code: 0, stdout: answer.out, stderr: "" }) : new Promise((r) => { written = () => r({ code: 0, stdout: "", stderr: "" }); });
+const tell = async () => { office.pingAt = 0; render(); await flush(); };
+for (let i = 0; i < 14; i++) render();
+await flush();
+const click = () => find(render(), "read-aloud").props.on_click[0]({}, cx);
+answer.out = "voice off\n"; click(); await tell();          // loh voice on has not written yet
+const during = office.voice;
+written(); await flush(); answer.out = "voice on\n"; await tell();
+const after = office.voice;
+answer.out = "voice off\n"; await tell();                   // a change from a terminal still shows
+console.log(during, after, office.voice);
+answer.out = "voice on\nspeaking sheba\n"; office.stopSpeaking(cx); await tell();
+const stopping = office.speaking;
+written(); await flush(); answer.out = "voice on\nspeaking sucre\n"; await tell();
+console.log(JSON.stringify(stopping), office.speaking);'
+  [ "$status" -eq 0 ]
+  [ "${lines[0]}" = "true true false" ]
+  [ "${lines[1]}" = '"" sucre' ]
 }

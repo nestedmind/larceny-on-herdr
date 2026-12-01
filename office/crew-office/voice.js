@@ -1,0 +1,158 @@
+// Voice in the office: the pure parts. No herdr or gpui imports, so node can test them. The office records and
+// speaks nothing itself: it runs `loh listen start|stop` and shows what comes back. panel.js and main.js draw it.
+
+import { displayName, SEND_HINT } from "./chat.js";
+
+/** A recording stops by itself after this long. */
+export const MIC_MAX_MS = 60000;
+// Starting the recorder is quick. Stopping transcribes up to a minute of speech on the CPU.
+const LISTEN_TIMEOUT = { start: 10000, stop: 120000 };
+
+/** `loh listen start|stop`, in an agent's folder so loh finds the workspace. */
+export function listenCall(verb, agent, loh) {
+  return { cmd: loh || "loh", args: ["listen", verb], options: { cwd: (agent && agent.cwd) || undefined, timeout: LISTEN_TIMEOUT[verb] } };
+}
+
+/** The time a recording has run, as "0:07". It never reads past 1:00. */
+export function micTime(ms) {
+  const s = Math.floor(Math.max(0, Math.min(ms, MIC_MAX_MS)) / 1000);
+  return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
+}
+
+// The words loh prints on stderr, and what Matt reads for each.
+const MIC_ERRORS = {
+  "nothing-heard": "Didn't catch anything. Try again, a little closer to the mic.",
+  "no-mic": "No microphone found. Check it's plugged in and not muted.",
+  "no-engine": "Speech-to-text isn't set up: whisper-ctranslate2 wasn't found.",
+  busy: "The mic is already recording somewhere else. Try again in a minute.",
+  "not-listening": "The recording had already ended. Try again.",
+};
+
+/** What to say when voice failed for a reason loh has no word for. */
+export function voiceTrouble(why) {
+  return `Voice didn't work: ${String(why).slice(0, 160)}`;
+}
+
+/** The message for a `loh listen` call that did not return 0. */
+export function micError(result) {
+  if (!result || typeof result.code !== "number") return voiceTrouble("loh did not report back");
+  const first = String(result.stderr || "").split("\n").map((l) => l.trim()).find(Boolean) || "";
+  const word = first.replace(/^loh:\s*/, "");
+  return Object.hasOwn(MIC_ERRORS, word) ? MIC_ERRORS[word] : voiceTrouble(word || `loh exited ${result.code}`);
+}
+
+/** The message box after `words` land in it: after any half-typed draft. Nothing heard leaves the draft as it was. */
+export function landText(draft, words) {
+  const said = String(words || "").replace(/[\u0000-\u0008\u000b-\u001f\u007f]/g, " ").trim();
+  if (!said) return draft;
+  if (!draft.trim()) return said;
+  return (draft.endsWith("\n") ? draft : `${draft.trimEnd()} `) + said;
+}
+
+/**
+ * How the composer looks for the mic's state. `mic` is { phase: "idle" | "starting" | "listening" | "transcribing",
+ * since, address, name }; `view` is { now, address (the agent shown), landed (words just landed in this box) }.
+ * `live` is the line that stands in the message box while the mic is on ("" shows the box itself).
+ */
+export function micFace(mic, view) {
+  const idle = { icon: "mic", label: "Speak a message", live: "", time: "", hint: view.landed ? "Check it, then Enter to send" : SEND_HINT, sendOff: false };
+  // The words go to the box the recording was started from, which may not be the one on screen.
+  const away = mic.address !== view.address ? `Your words go into ${mic.name}'s box` : "";
+  if (mic.phase === "starting") return { ...idle, label: "Starting the mic", sendOff: true };
+  if (mic.phase === "listening") {
+    return { icon: "stop", label: "Stop and transcribe", live: "Listening…", time: micTime(view.now - mic.since),
+      hint: away ? `${away} · stops by itself at 1:00` : "Click ■ to stop · stops by itself at 1:00", sendOff: true };
+  }
+  if (mic.phase === "transcribing") {
+    return { icon: "spinner", label: "Transcribing", live: "Transcribing…", time: "a few seconds",
+      hint: `${away || "Your words go into the box"} to check before sending`, sendOff: true };
+  }
+  return idle;
+}
+
+// ---------- Read aloud ----------
+
+/** How often the office pings while Read aloud is on or a voice plays, so the speaking mark keeps up with the voice. */
+export const VOICE_PING_MS = 2000;
+
+/** The line `voice <on|off>` of `loh office-ping`: true, false, or null when there is no such line. */
+export function voiceSignal(out) {
+  for (const line of String(out || "").split("\n")) {
+    const m = /^voice (on|off)$/.exec(line.trim());
+    if (m) return m[1] === "on";
+  }
+  return null;
+}
+
+/** Whose reply is being read, from the ping's line `speaking <name>`; "" when it has none: nobody is speaking. */
+export function speakingSignal(out) {
+  for (const line of String(out || "").split("\n")) {
+    const m = /^speaking (\S+)$/.exec(line.trim());
+    if (m) return m[1];
+  }
+  return "";
+}
+
+const lohCall = (args, agent, loh) => ({ cmd: loh || "loh", args, options: { cwd: (agent && agent.cwd) || undefined, timeout: 5000 } });
+
+/** The command the Read aloud button runs: `loh voice on|off`. */
+export function voiceCall(on, agent, loh) {
+  return lohCall(["voice", on ? "on" : "off"], agent, loh);
+}
+
+/** The command Stop runs: `loh speak stop`. */
+export function stopSpeakingCall(agent, loh) {
+  return lohCall(["speak", "stop"], agent, loh);
+}
+
+// ---------- the Voices screen ----------
+
+export const GENDERS = [["she", "She"], ["he", "He"]];
+
+/** Bare `loh voices`: one line per agent, "<name> <she|he> <voice>". Other lines are skipped. */
+export function parseVoices(out) {
+  return String(out || "").split("\n").map((l) => /^(\S+) (she|he) (\S+)$/.exec(l.trim())).filter(Boolean)
+    .map(([, name, gender, voice]) => ({ name, gender, voice }));
+}
+
+/** `loh voices --installed`: "<she|he> <voice>" per installed voice, as { she: [voice], he: [voice] }. */
+export function parseInstalled(out) {
+  const found = { she: [], he: [] };
+  for (const line of String(out || "").split("\n")) {
+    const m = /^(she|he) (\S+)$/.exec(line.trim());
+    if (m && !found[m[1]].includes(m[2])) found[m[1]].push(m[2]);
+  }
+  return found;
+}
+
+// A voice whose Piper name says more than the person's name does.
+const SHORT_NAMES = { jenny_dioco: "Jenny" };
+
+/** A Piper voice's name for the screen: "en_GB-northern_english_male" is "Northern English · GB". */
+export function voiceLabel(voice) {
+  const m = /^[a-z]{2}_([A-Z]{2})-(.+?)(?:-(?:x_low|low|medium|high))?$/.exec(String(voice));
+  if (!m) return String(voice);
+  const name = SHORT_NAMES[m[2]] || m[2].replace(/_(female|male)$/, "").split("_").map(displayName).join(" ");
+  return `${name} · ${m[1]}`;
+}
+
+/** The voice an agent gets on a change of She or He: the first installed one of that kind that nobody else has, else the first. "" for none installed. */
+export function voiceForGender(rows, installed, name, gender) {
+  const taken = new Set(rows.filter((r) => r.name !== name).map((r) => r.voice));
+  return installed[gender].find((v) => !taken.has(v)) || installed[gender][0] || "";
+}
+
+/** `loh voices`, or `loh voices --installed`. */
+export function voicesCall(installed, agent, loh) {
+  return lohCall(installed ? ["voices", "--installed"] : ["voices"], agent, loh);
+}
+
+/** `loh voices <name> <she|he> <voice>`. */
+export function setVoiceCall(name, gender, voice, agent, loh) {
+  return lohCall(["voices", name, gender, voice], agent, loh);
+}
+
+/** The sample ▶ plays: `loh speak` says a line in that agent's voice, whether or not Read aloud is on. */
+export function sampleCall(name, agent, loh) {
+  return lohCall(["speak", name, `Hi, I'm ${displayName(name)}. This is how my replies sound.`], agent, loh);
+}

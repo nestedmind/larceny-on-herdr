@@ -10,7 +10,9 @@ import { View, div, image } from "gpui-kit";
 import { v_flex, h_flex, h_resizable, resizable_panel } from "gpui-base";
 import { terminals, panes, run, exec, appHome, notify, props, theme, settings, layout, shared, setShared, openOverlay, closeOverlay, focused, window as appWindow } from "herdr";
 import { OFFICE_PING_MS, confettiPieces, pingCall, newToasts, toastStep, toastDismiss, toastPhase, TOAST_SLIDE_MS, seededRand, rallyOf, standLook, MATT_SEAT_HOLD, mattSeatedAt, restAt, screensSeen, snapStay, LIGHTS_KEY, LIGHTS_SEEN_KEY, lightsFrom, lightsSignal, lightsValue, chimeSignal, chimeCall, chimePlayCall, cheerDone, PAD, TYPING_HOLD, aspectOf, doArgs, findNode as findNodeById, entryFor, floorKey, focusArrived, idleMinutesOf, mattTypingAt, newMemory, pickIdleMs, recoveryFor, chatGone, clampPanelW, crewOf, fullTerminalOverlay, termId, modNameOf, modScanCall, resolveModName, holdersAcquire, holdersRelease, panelWidthKey, PANEL_MIN, serialQueue, settingsCall, termHeld, fitScale, fullscreenPlan, restoreSteps, stageBg, layoutCrew, legsOf, prsCall, PRS_EVERY_MS, REPOS_EVERY_MS, lockCall, nextGoal, officePane, pathTo, pickWorkspace, posAt, repoNames, reposCall, crewCall, namesOf, reactDirCall, reactDirOf, stackTags, stageSize, startCall, startPlan, unlockCall, walkChain, WALK_SPEED, workspaceDir, mattOutOf, backCall, hiddenAt, mattOutStep } from "./crew.js";
-import { BLOCKED, PAL, SLOTS, ball, confettiEls, dogEls, figureBox, floorLayer, floorSvg, floorSvgName, glow, hitBox, labels, laptopEl, mover, nightLayers, personEls, placeLaptops, Layer } from "./draw.js";
+import { speakingSignal, stopSpeakingCall, listenCall, VOICE_PING_MS, voiceCall, voiceSignal } from "./voice.js";
+import { VoicesPopover } from "./voicespop.js";
+import { BLOCKED, PAL, SLOTS, ball, confettiEls, dogEls, figureBox, floorLayer, floorSvg, floorSvgName, glow, hitBox, labels, laptopEl, mover, nightLayers, personEls, placeLaptops, speakingEl, Layer } from "./draw.js";
 import { imagePath } from "./photos.js";
 import * as fs from "fs/promises";
 import { Panel } from "./panel.js";
@@ -205,11 +207,29 @@ export default class CrewOffice extends View {
     this.chime = true;
     this.chimeSeq = 0;
     this.chimeDir = null;
+    // Read aloud is kept by loh in .loh/voice, as the chime is; off until a ping or the button says otherwise. `speaking`
+    // is the name the last ping said is being read, "" for nobody. Each seq counts clicks, as chimeSeq does.
+    this.voice = false;
+    this.voiceSeq = 0;
+    this.voiceWrites = 0; // `loh voice` calls not back yet: a ping started now may read what they are about to change
+    this.speaking = "";
+    this.speakSeq = 0;
+    this.speakWrites = 0; // the same for `loh speak stop`
+    this.voices = new VoicesPopover({ loh: () => (props() || {}).loh, dir: () => this.chimeDir, avatar: (name, t) => this.panel.avatar(name, 24, t, t.popover), icon: (name, size, color) => this.panel.icon(name, size, color) });
     this.panelW = clampPanelW(null, 1e9);
     this.splitW = 0; // the resizable group's own width, once measured
     this.termOpen = false; // a full-terminal window of this copy is open
     this.termWin = null; // the one this copy opened: { id, agent, loh, at, seen }
-    this.panel = new Panel({ loh: () => (props() || {}).loh, terminal: (a, cx) => this.open(a, cx), fullTerminal: (a, cx) => this.fullTerminal(a, cx), busy: () => this.termOpen, photos: () => (props() || {}).photos, typed: (cx) => this.typed(cx), width: () => this.panelW, person: () => (this.names && this.names.person) || "", reactDir: () => this.reactDir, emojiScale: () => (props() || {}).emojiScale, modName: () => MOD });
+    this.panel = new Panel({ loh: () => (props() || {}).loh, terminal: (a, cx) => this.open(a, cx), fullTerminal: (a, cx) => this.fullTerminal(a, cx), busy: () => this.termOpen, keyboardElsewhere: () => !this.hasKeyboard(), photos: () => (props() || {}).photos, typed: (cx) => this.typed(cx), width: () => this.panelW, person: () => (this.names && this.names.person) || "", reactDir: () => this.reactDir, emojiScale: () => (props() || {}).emojiScale, modName: () => MOD, speaking: () => this.speaking, stopSpeaking: (cx) => this.stopSpeaking(cx) });
+  }
+
+  // Whether the keyboard is on the office's own pane now: not on a terminal, an agent block or any other pane. When
+  // herdr cannot say, it counts as elsewhere. Words that land from the mic take the keyboard only if this holds.
+  hasKeyboard() {
+    try {
+      const f = focused();
+      return !!f && !f.terminal && !f.agent && !!f.pane && (panes() || []).some((p) => p.pane === f.pane && p.mod === MOD);
+    } catch (_) { return false; }
   }
 
   // Full terminal: the agent's own terminal over the whole herdr window (an overlay window: a slim bar
@@ -525,6 +545,10 @@ export default class CrewOffice extends View {
       return;
     }
     FLOORS.delete(this.floorId);
+    // A recording must not run on with no office to show it. The words are dropped: there is no box left for them.
+    // Started before any await, so it goes out on a quit too.
+    const mic = this.panel && this.panel.mic;
+    if (mic && (mic.phase === "starting" || mic.phase === "listening")) this.runQuiet(listenCall("stop", mic.agent, (props() || {}).loh));
     const f = this.fs;
     if (!f) return;
     this.fs = null;
@@ -731,20 +755,27 @@ export default class CrewOffice extends View {
   // Tell loh an office is open, now and every OFFICE_PING_MS (a render is asked for then, as for the repo list): while it
   // hears, `loh watch` sends no desktop notice, because the toast says it. It runs in an agent's folder, which is how loh finds the workspace.
   pingLoh(crew, now, cx) {
-    if (this.pingAt && now - this.pingAt < OFFICE_PING_MS) { this.wakeIn(this.pingAt + OFFICE_PING_MS - now); return; }
+    const every = this.voice || this.speaking ? VOICE_PING_MS : OFFICE_PING_MS;
+    if (this.pingAt && now - this.pingAt < every) { this.wakeIn(this.pingAt + every - now); return; }
     const dir = this.workspaceDir(crew);
     // With no folder to find the workspace from there is nothing to run in; the next render for any reason looks again.
     if (!dir) return;
     this.pingAt = now;
     this.chimeDir = dir;
-    const seq = this.chimeSeq;
-    this.wakeIn(OFFICE_PING_MS);
+    const seq = this.chimeSeq, voiceSeq = this.voiceSeq, speakSeq = this.speakSeq;
+    const voiceSettled = !this.voiceWrites, speakSettled = !this.speakWrites;
+    this.wakeIn(every);
     // The ping says what the office shows, and its answer carries the choice of `loh office lights on|off`; one not seen
     // yet is applied as the button would. The continuation runs in cx.spawn with its own cx: the render's is dead by then.
     const c = pingCall({ cwd: dir }, (props() || {}).loh, this.lights, this.lightsSeen);
     cx.spawn(async (cx) => {
       let r = null;
-      try { r = await exec(c.cmd, c.args, c.options); } catch (_) { return; } // loh is missing: the desktop notices stay on
+      try { r = await exec(c.cmd, c.args, c.options); } catch (_) { /* loh is missing: the desktop notices stay on */ }
+      const voice = r && r.code === 0 ? voiceSignal(r.stdout) : null;
+      if (voice !== null && voice !== this.voice && voiceSettled && voiceSeq === this.voiceSeq) { this.voice = voice; cx.notify(); }
+      // A ping that fails says nothing of a voice, so the mark does not stay up on its word.
+      const speaking = r && r.code === 0 ? speakingSignal(r.stdout) : "";
+      if (speaking !== this.speaking && speakSettled && speakSeq === this.speakSeq) { this.speaking = speaking; cx.notify(); }
       const chime = r && r.code === 0 ? chimeSignal(r.stdout) : null;
       if (chime !== null && chime !== this.chime && seq === this.chimeSeq) { this.chime = chime; cx.notify(); }
       const sig = r && r.code === 0 ? lightsSignal(r.stdout, this.lightsSeen) : null;
@@ -921,6 +952,9 @@ export default class CrewOffice extends View {
       .when(!!this.chat && !view.zoomed, (el) => el.child(div().text_size(12).text_color(t.muted).child(`Chat: ${this.chat.name}`)))
       .child(button("lights", this.lights ? "Lights off" : "Lights on", (_e, cx) => this.setLights(!this.lights, cx)))
       .child(button("chime", this.chime ? "🔇 Chime off" : "🔊 Chime on", (_e, cx) => this.setChime(!this.chime, cx)))
+      .child(button("read-aloud", this.voice ? "🔇 Read aloud off" : "🔊 Read aloud on", (_e, cx) => this.setVoice(!this.voice, cx)))
+      // Voices sits beside the switch it belongs to, on or off: a sample plays either way.
+      .child(button("voices", "Voices", (_e, cx) => this.voices.toggle(cx)))
       .child(button("fullscreen", this.fs ? "Exit full screen (Esc)" : "Full screen", (_e, cx) => (this.fs ? this.leaveFullscreen(cx) : this.enterFullscreen(view, cx))))
       .when(!!this.chat && !view.zoomed, (el) => el.child(button("close-chat", "Close chat", (_e, cx) => this.closeChat(cx))));
   }
@@ -946,6 +980,30 @@ export default class CrewOffice extends View {
     const c = chimeCall(this.chime, { cwd: this.chimeDir }, (props() || {}).loh);
     try { exec(c.cmd, c.args, c.options).catch(() => {}); } catch (_) { /* loh is missing: the next ping shows what it holds */ }
     if (cx) cx.notify();
+  }
+
+  // The Read aloud button: run `loh voice on|off`, which keeps the setting; the next ping confirms what loh holds.
+  setVoice(on, cx) {
+    this.voice = !!on;
+    this.voiceSeq++;
+    this.voiceWrites++;
+    // Once loh has it, pings already out are older than it too.
+    this.runQuiet(voiceCall(this.voice, { cwd: this.chimeDir }, (props() || {}).loh), () => { this.voiceWrites--; this.voiceSeq++; });
+    if (cx) cx.notify();
+  }
+
+  // Stop on the Speaking line: `loh speak stop`. The mark goes at once.
+  stopSpeaking(cx) {
+    this.speaking = "";
+    this.speakSeq++;
+    this.speakWrites++;
+    this.runQuiet(stopSpeakingCall({ cwd: this.chimeDir }, (props() || {}).loh), () => { this.speakWrites--; this.speakSeq++; });
+    if (cx) cx.notify();
+  }
+
+  // Run loh and let a failure be: the next ping shows what it holds. `done` runs once the call is over, however it went.
+  runQuiet(c, done = () => {}) {
+    try { exec(c.cmd, c.args, c.options).then(done, done); } catch (_) { done(); /* loh is missing */ }
   }
 
   // Ask for another render one tick on, once.
@@ -1175,6 +1233,15 @@ export default class CrewOffice extends View {
       return mover("hm-" + p.id, m.from, m.chain, k, m.walking, hitBox(p.id, k, (_e, c) => this.pick(p, c)));
     });
 
+    // The speaking mark has movers of its own, one for everyone with a session whether or not they speak, so a mark that
+    // appears mid-walk is already where the figure is.
+    const heard = this.speaking.toLowerCase();
+    const speakMarks = L.people.filter((p) => !!p.agent).map((p) => {
+      const m = mo.get(p.id);
+      const on = !!heard && String(p.agent.rawName || p.agent.name).toLowerCase() === heard;
+      return mover("sm-" + p.id, m.from, m.chain, k, m.walking, (on && speakingEl(p, k, L)) || div());
+    });
+
     // Name tags. Someone at rest has a tag where it clears the others (stacked, and kept on the floor);
     // someone walking has theirs just below them, carried by the same chain as the figure, so it stays
     // with them and never trails or jumps.
@@ -1227,7 +1294,7 @@ export default class CrewOffice extends View {
       .child(pic ? image(pic).absolute().left(0).top(0).w(u(L.W)).h(u(L.H)) : this.floorView);
     const floor = div().id("floor").relative().flex_none().w(u(L.W)).h(u(L.H)).rounded(6).bg(PAL.wall)
       .child(floorBox).children(glows).child(plaque.el())
-      .children(laptops.map((lap) => laptopEl(L, lap, k, "laptop-" + lap.id))).children(ball(L, k, rally)).children(figures).children(alive.flatMap(({ b, pieces }) => confettiEls(b, pieces, k))).children(nightEls).children(hits)
+      .children(laptops.map((lap) => laptopEl(L, lap, k, "laptop-" + lap.id))).children(ball(L, k, rally)).children(figures).children(alive.flatMap(({ b, pieces }) => confettiEls(b, pieces, k))).children(nightEls).children(speakMarks).children(hits)
       // Room labels, repo chips and the wall screen's text stay bright at night, so they come after it.
       .children(labels(L, k, crew.length)).children(tags)
       // The toasts are in the floor's box, as the prototype's are in its stage: after everything, so they are on top.
@@ -1253,13 +1320,14 @@ export default class CrewOffice extends View {
       })
       .child(child);
 
-    return v_flex().id("root").size_full().bg(stageColour).track_focus(this.handle)
+    return v_flex().id("root").relative().size_full().bg(stageColour).track_focus(this.handle)
       .on_key_down((e, cx) => {
         if (this.termOpen) return;
         if (this.offerKey(e, cx)) { cx.stop_propagation(); return; }
         if ((e.key === "l" || e.key === "L") && !e.modifiers?.control && !e.modifiers?.alt && !e.modifiers?.platform && this.handle.is_focused()) { this.setLights(!this.lights, cx); cx.stop_propagation(); return; }
         if ((e.key === "c" || e.key === "C") && !e.modifiers?.control && !e.modifiers?.alt && !e.modifiers?.platform && this.handle.is_focused()) { this.setChime(!this.chime, cx); cx.stop_propagation(); return; }
-        if (e.key === "escape" && this.panel.menu) { this.panel.closeMenu(cx); cx.stop_propagation(); }
+        if (e.key === "escape" && this.voices.open) { this.voices.close(cx); cx.stop_propagation(); }
+        else if (e.key === "escape" && this.panel.menu) { this.panel.closeMenu(cx); cx.stop_propagation(); }
         else if (e.key === "escape" && this.fs) { this.leaveFullscreen(cx); cx.stop_propagation(); }
         else if (e.key === "escape" && view.zoomed && view.mine) { run("pane.zoom", { pane: view.mine }); cx.stop_propagation(); }
         else if (e.key === "escape" && this.chat) { this.closeChat(cx); cx.stop_propagation(); }
@@ -1267,7 +1335,9 @@ export default class CrewOffice extends View {
       })
       .child(this.bar(t, L.totals, view))
       .when(!!this.offer, (el) => el.child(this.offerRow(t)))
-      .child(showPanel ? this.split(stage, t, F, cx, view.mine) : h_flex().flex_1().min_h(0).child(div().flex_1().min_w(0).h_full().child(stage)));
+      .child(showPanel ? this.split(stage, t, F, cx, view.mine) : h_flex().flex_1().min_h(0).child(div().flex_1().min_w(0).h_full().child(stage)))
+      // Last, so the popover is drawn over the floor and the panel.
+      .when(this.voices.open, (el) => el.child(this.voices.render(t, { width: this.size.width + (showPanel ? this.panelW : 0), height: this.size.height })));
   }
 
   // The stage and the panel, with a draggable divider between them. herdr's own resizable group keeps the

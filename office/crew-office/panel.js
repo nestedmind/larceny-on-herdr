@@ -1,9 +1,10 @@
 // The chat panel beside the office: the selected agent's card, the activity feed, the chat log read
 // from the agent's Claude Code session (through `loh transcript`) and a message box that sends
-// through `loh tell`. Pure parts live in chat.js. No timers: the log is fetched again when the
-// agent's state, step, note or turn changes, which is when herdr redraws the office.
+// through `loh tell`. Pure parts live in chat.js and voice.js. The log is fetched again when the agent's
+// state, step, note or turn changes, which is when herdr redraws the office, with no timer; the mic's
+// clock is a one-shot timer each second, only while it records.
 
-import { div, image } from "gpui-kit";
+import { div, image, svg } from "gpui-kit";
 import * as fs from "fs/promises";
 import { v_flex, h_flex, TextareaState, Textarea, TextView, ScrollHandle } from "gpui-base";
 import { terminals, exec, home, appHome } from "herdr";
@@ -11,6 +12,7 @@ import { bustEl, iconEl } from "./draw.js";
 import { imagePath, photoDirs, placement, scanPhotos, squareOf, thumbsCall } from "./photos.js";
 import { chipsFor, emojiFile, normalise, ownerHas, pngIsSize, pxFor, readStore, REACTIONS, seenId, stripReactionLines, toggleOwner, markTold, mergeStores, ownerWriteCall, withReactionLines } from "./reactions.js";
 import { activityDiff, avatarName, blockedCount, cardRows, clock, copyAll, displayName, copyText, ownerName, enterAction, feedRows, fetchKey, groupLog, markdownOf, parseTranscript, rowSpace, pushFeed, SEND_HINT, sendBlock, speaker, tellCall, tellError, rejectOutcome, tellOutcome, transcriptCall, viaMark, withPending, splitCode } from "./chat.js";
+import { landText, listenCall, MIC_MAX_MS, micError, micFace, voiceTrouble } from "./voice.js";
 // How many of the newest rows' reactions the log follows (see chatLog).
 const FOLLOW_ROWS = 3;
 // How long after a new newest row the log asks to reveal it again (see chatLog).
@@ -46,6 +48,11 @@ export class Panel {
     this.error = ""; // last send failure
     this.notSent = false; // the failure was a refusal: nothing went out, and the text is back in the box
     this.sending = false;
+    // The one recording: { phase: "idle" | "starting" | "listening" | "transcribing", address and name of the
+    // agent whose box the words go to, call context (agent), since, stop (asked for while still starting) }.
+    this.mic = { phase: "idle" };
+    this.landed = null; // the address whose box words just landed in, until it is edited or sent
+    this.landedText = "";
     this.fetching = false;
     this.fetchedKey = null;
     this.wantKey = null;
@@ -118,6 +125,7 @@ export class Panel {
       st.on("change", (_e, c) => {
         // An edit while the menu is open: its saved selection is no longer the box's.
         if (this.menu && this.menu.kind === "box") { this.menu = null; c.notify(); }
+        if (this.landed === a.address && st.value() !== this.landedText) { this.landed = null; c.notify(); }
         // Remember the text before a lone newline went in, so Enter's newline can be taken back out.
         const v = st.value(), was = this.last.get(a.address) ?? "";
         // Any other change forgets it: only the very last edit being that newline counts.
@@ -140,6 +148,7 @@ export class Panel {
   }
 
   close(cx) {
+    this.stopMic(cx); // no microphone stays on with its panel out of sight
     this.menu = null;
     this.rightFor = null;
     this.address = null;
@@ -158,6 +167,12 @@ export class Panel {
     if (d.events.length) this.feed = pushFeed(this.feed, d.events, clock(new Date()));
     if (!this.address) return;
     const a = crew.find((c) => c.address === this.address);
+    // This runs inside a render, where notify throws, so the recording of an agent that left is stopped from a task.
+    const mic = this.mic;
+    if (mic.phase !== "idle" && !mic.left && !crew.some((c) => c.address === mic.address)) {
+      mic.left = true;
+      cx.spawn(async (cx) => { if (this.mic === mic) this.stopMic(cx); });
+    }
     if (!a) { this.address = null; this.agent = null; return; }
     this.agent = a;
     this.blocked = blockedCount(crew);
@@ -348,7 +363,7 @@ export class Panel {
     const a = this.agent;
     const st = a && this.inputs.get(a.address);
     // While a full-terminal window is open the keyboard belongs to that terminal, never to this box.
-    if (!a || !st || this.sending || (this.host.busy && this.host.busy())) return;
+    if (!a || !st || this.sending || this.mic.phase !== "idle" || (this.host.busy && this.host.busy())) return;
     const text = st.value().trim();
     if (!text) return;
     const why = sendBlock(a);
@@ -359,6 +374,7 @@ export class Panel {
     const entry = { text };
     this.pending.push(entry);
     st.set_value("");
+    this.landed = null;
     // Draw the message now, so it shows and the log scrolls to it at once, not when loh has delivered it.
     cx.notify();
     // The reactions the agent has not heard of go in front of the text, one line each.
@@ -418,7 +434,7 @@ export class Panel {
     else if (v.endsWith("\n")) st.set_value(v.slice(0, -1));
     this.preNl = null;
     const a = this.agent;
-    const why = this.sending ? "the last message is still going out" : this.host.busy && this.host.busy() ? "a full terminal window has the keyboard" : !st.value().trim() ? "the box is empty" : a && sendBlock(a) ? "the agent is waiting on a dialog" : "";
+    const why = this.mic.phase !== "idle" ? "the mic is on" : this.sending ? "the last message is still going out" : this.host.busy && this.host.busy() ? "a full terminal window has the keyboard" : !st.value().trim() ? "the box is empty" : a && sendBlock(a) ? "the agent is waiting on a dialog" : "";
     if (!why) this.send(cx);
     else if (!st.value().trim()) cx.notify();
     else { this.error = `Enter did not send: ${why}.`; this.notSent = false; cx.notify(); }
@@ -428,6 +444,82 @@ export class Panel {
         try { c.notify(); } catch (_) { /* the view was reloaded or closed */ }
       });
     }
+  }
+
+  // The mic button: a click starts a recording and the next one stops it. loh does the recording and the
+  // transcription (`loh listen start|stop`). The words only ever land in the message box: sending stays Matt's.
+  micClick(cx) {
+    if (this.mic.phase === "listening") { this.stopMic(cx); return; }
+    const a = this.agent;
+    if (this.mic.phase !== "idle" || !a || this.sending || (this.host.busy && this.host.busy())) return;
+    const mic = { phase: "starting", address: a.address, name: displayName(a.name), agent: a, since: 0, stop: false };
+    this.mic = mic;
+    this.error = "";
+    this.notSent = false;
+    this.landed = null;
+    cx.notify();
+    const c = listenCall("start", a, this.host.loh());
+    cx.spawn(async (cx) => {
+      let r = null, rejected = null;
+      try { r = await exec(c.cmd, c.args, c.options); } catch (e) { rejected = e || new Error("exec failed"); }
+      if (rejected || r.code !== 0) {
+        this.micOff(rejected ? voiceTrouble(rejected.message || rejected) : micError(r), cx);
+        return;
+      }
+      mic.phase = "listening";
+      mic.since = Date.now();
+      if (mic.stop) { this.stopMic(cx); return; }
+      this.micTick(mic, cx);
+      cx.notify();
+    });
+  }
+
+  // A render a second while recording, for the clock, and the stop at 1:00.
+  micTick(mic, cx) {
+    if (!cx.timer) return;
+    const left = MIC_MAX_MS - (Date.now() - mic.since);
+    cx.timer.after(Math.max(0, Math.min(1000, left)), (c) => {
+      if (this.mic !== mic || mic.phase !== "listening") return;
+      if (Date.now() - mic.since >= MIC_MAX_MS) { this.stopMic(c); return; }
+      this.micTick(mic, c);
+      try { c.notify(); } catch (_) { /* the view was reloaded or closed */ }
+    });
+  }
+
+  // Stop the recording and put its words in the box it was started from. One still starting is stopped once it has.
+  stopMic(cx) {
+    const mic = this.mic;
+    if (mic.phase === "starting") mic.stop = true;
+    if (mic.phase !== "listening") return;
+    mic.phase = "transcribing";
+    cx.notify();
+    const c = listenCall("stop", mic.agent, this.host.loh());
+    cx.spawn(async (cx) => {
+      let r = null, rejected = null;
+      try { r = await exec(c.cmd, c.args, c.options); } catch (e) { rejected = e || new Error("exec failed"); }
+      if (rejected || r.code !== 0) { this.micOff(rejected ? voiceTrouble(rejected.message || rejected) : micError(r), cx); return; }
+      const st = this.inputs.get(mic.address);
+      const words = String(r.stdout || "");
+      if (!words.trim()) { this.micOff(micError({ code: 1, stderr: "nothing-heard" }), cx); return; }
+      const text = landText(st.value(), words);
+      st.set_value(text);
+      st.set_selected_range({ start: text.length, end: text.length });
+      this.last.set(mic.address, text);
+      this.preNl = null;
+      this.landed = mic.address;
+      this.landedText = text;
+      // The keyboard goes to the box, ready for Enter, but is never taken from a terminal: an Enter meant
+      // for the terminal would send the message.
+      if (this.address === mic.address && !(this.host.busy && this.host.busy()) && !(this.host.keyboardElsewhere && this.host.keyboardElsewhere())) st.focus();
+      this.micOff("", cx);
+    });
+  }
+
+  // The recording is over: the mic is at rest, with what went wrong on the composer's red line.
+  micOff(error, cx) {
+    this.mic = { phase: "idle" };
+    if (error) { this.error = error; this.notSent = false; }
+    cx.notify();
   }
 
   // A key in the message box, caught on the wrapper around it. Enter sends; Ctrl+Enter adds a line at the caret.
@@ -682,7 +774,7 @@ export class Panel {
     const top = v_flex().flex_none().gap(8).px(12).pt(12).pb(8)
       .child(head).child(actions).when(!!factRows, (el) => el.child(factRows)).when(!!notice, (el) => el.child(notice));
     const composer = v_flex().flex_none().gap(8).px(12).pt(8).pb(12).border_t(1).border_color(t.border)
-      .when(!!this.error, (el) => el.child(div().text_size(12).text_color(t.blocked).child(this.notSent ? `Not sent: ${this.error} Your message is back in the box.` : this.error)))
+      .when(!!this.error, (el) => el.child(div().text_size(12).text_color(t.blocked).whitespace_normal().child(this.notSent ? `Not sent: ${this.error} Your message is back in the box.` : this.error)))
       .child(this.form(t, raw, why));
     return v_flex().id("panel").relative().size_full().overflow_hidden().gap(0).font_family(FONT).bg(t.canvas).border_l(1).border_color(t.border)
       .on_mouse_down("right", (e, c) => this.rootRight(e, c))
@@ -718,6 +810,28 @@ export class Panel {
       .when(badge > 0, (el) => el.child(div().px(5).h(16).flex().items_center().rounded_full().bg(t.blocked).text_size(11).text_color(t.canvas).child(String(badge))));
   }
 
+  // One of the mod's own icons (icons/), found under herdr-app's mods/ by the name of the office's copy.
+  icon(name, size, color) {
+    return svg(`mods/${this.host.modName ? this.host.modName() : "crew-office"}/icons/${name}.svg`).flex_none().w(size).h(size).text_color(color);
+  }
+
+  // The row of the log the Speaking line goes under: the newest reply of the agent shown, while it is being read. -1 for none.
+  speakingRow(log) {
+    const who = String((this.host.speaking && this.host.speaking()) || "").toLowerCase();
+    if (!who || !this.agent || who !== String(this.agent.rawName || this.agent.name).toLowerCase()) return -1;
+    return log.findLastIndex((r) => r.m.role === "assistant");
+  }
+
+  speakingLine(t) {
+    return h_flex().id("panel-speaking").gap(6).items_center().text_size(12).line_height("16px")
+      .child(this.icon("speaker", 14, t.accent))
+      .child(div().text_color(t.accent).child("Speaking"))
+      .child(h_flex().id("panel-speak-stop").px(6).rounded(4).border_1().border_color(t.border).text_color(t.muted)
+        .cursor_pointer().hover((e) => e.bg(t.hover)).accessibility_label("Stop reading aloud")
+        .on_click((_e, c) => { c.stop_propagation(); this.host.stopSpeaking(c); })
+        .child("■ Stop"));
+  }
+
   // The log, Discord-style: a photo column (the placeholder is a round swatch until #35), the name and time,
   // and every line of text aligned with the name. Matt's turns sit in a shaded band across the panel.
   chatLog(t, a, cx) {
@@ -725,6 +839,7 @@ export class Panel {
     const log = groupLog(shown, a.name, this.person());
     const eyes = seenId(shown);
     let lastChips = "";
+    const speaking = this.speakingRow(log);
     const rows = log.map(({ m, head, key: id }, i) => {
       const who = speaker(m, a.name, this.person());
       const mine = m.role === "user" && !m.launch;
@@ -748,6 +863,7 @@ export class Panel {
           .child(div().text_size(12).line_height("16px").font_semibold().text_color(t.foreground).child(who))
           .child(div().text_size(12).line_height("16px").text_color(m.unsure ? t.blocked : t.muted).child(`${stamp}${viaMark(m)}`))))
         .child(body)
+        .when(i === speaking, (el) => el.child(this.speakingLine(t)))
         .when(chips.length > 0, (el) => el.child(this.chips(chips, m, a.name, t)));
       const row = h_flex().id(key).relative().w_full().gap(pic === 24 ? 8 : 10).px(12)
         .mt(sp.mt).pt(sp.pt).pb(sp.pb).items_start()
@@ -768,7 +884,7 @@ export class Panel {
     // added to or taken off one of the last FOLLOW_ROWS rows makes it taller or shorter and pushes the newest
     // row out of view, so their chips are part of the key too. One on an older row leaves the log where it is.
     // The kit cannot read the scroll offset, so this always jumps.
-    const end = log.length ? `${log[log.length - 1].key}|${lastChips}` : null;
+    const end = log.length ? `${log[log.length - 1].key}|${lastChips}|${speaking}` : null;
     if (end !== this.logEnd && end !== null) {
       this.logEnd = end;
       // The last child is an empty spacer that stands for the gap above the message box, so revealing it
@@ -809,20 +925,46 @@ export class Panel {
 
   // The message box, as designed: 13 px on an 18 px line, 8 px inside the border (4 above and below), grows from
   // 1 row (28 px) to 6 (118 px). Border: muted at rest, accent at 2 px with focus; the padding gives 1 px back so
-  // the box does not change size. Send is a solid button the height of the one-row box, at the box's bottom.
+  // the box does not change size. Send is a solid button the height of the one-row box, at the box's bottom, with
+  // the mic between them. While the mic records or transcribes, a line saying so stands where the box was.
   form(t, a, why) {
     const on = this.focused;
-    const box = div().flex_1().min_w(0).min_h(30).rounded(6).bg(t.surface).text_size(14).line_height("20px").text_color(t.foreground)
+    const face = micFace(this.mic, { now: Date.now(), address: a.address, landed: this.landed === a.address });
+    const box = face.live ? this.liveBox(face, t) : div().flex_1().min_w(0).min_h(30).rounded(6).bg(t.surface).text_size(14).line_height("20px").text_color(t.foreground)
       .when(on, (el) => el.border_2().border_color(t.accent).px(7).py(3))
       .when(!on, (el) => el.border_1().border_color(t.muted).px(8).py(4))
       .on_key_down((e, c) => this.key(e, c))
       .on_mouse_down("right", () => this.pressRight({ kind: "box" }))
       .child(Textarea.new(this.inputs.get(a.address)).text_size(14).line_height("20px").p(0).border_0());
     const send = h_flex().id("panel-send").flex_none().h(30).px(14).items_center().justify_center().rounded(6).bg(t.solid)
-      .text_size(13).font_bold().text_color(t.solid_foreground).opacity(why || this.sending ? 0.5 : 1)
+      .text_size(13).font_bold().text_color(t.solid_foreground).opacity(why || this.sending || face.sendOff ? 0.5 : 1)
       .cursor_pointer().on_click((_e, c) => this.send(c)).child(this.sending ? "Sending…" : "Send");
     return v_flex().flex_none().gap(4)
-      .child(h_flex().gap(6).items_end().child(box).child(send))
-      .when(!why, (el) => el.child(div().text_size(11).text_color(t.muted).child(SEND_HINT)));
+      .child(h_flex().gap(6).items_end().child(box).child(this.micButton(face, t)).child(send))
+      .when(!why || this.mic.phase !== "idle", (el) => el.child(div().text_size(11).text_color(t.muted).child(face.hint)));
+  }
+
+  // "Listening… 0:07" with a red dot, or "Transcribing…", in the box's place.
+  liveBox(face, t) {
+    return h_flex().id("panel-mic-live").flex_1().min_w(0).h(30).px(8).gap(8).items_center().rounded(6).border_1().border_color(t.muted).bg(t.surface)
+      .text_size(14).line_height("20px").whitespace_nowrap().overflow_hidden()
+      .when(this.mic.phase === "listening", (el) => el.child(div().flex_none().w(8).h(8).rounded_full().bg(t.blocked)))
+      .child(div().flex_none().text_color(t.foreground).child(face.live))
+      .child(div().text_color(t.muted).child(face.time));
+  }
+
+  // 30 px square, as Send is tall: the mic; a red ■ while listening; a spinner while transcribing. The icons are
+  // the mod's own files (icons/), found under herdr-app's mods/ by the name of the office's copy.
+  micButton(face, t) {
+    const rec = face.icon === "stop";
+    const busy = face.icon === "spinner" || this.mic.phase === "starting";
+    const icon = this.icon(face.icon, 16, rec ? t.canvas : t.muted);
+    return h_flex().id("panel-mic").flex_none().w(30).h(30).items_center().justify_center().rounded(6).border_1()
+      .border_color(rec ? t.blocked : t.border).bg(rec ? t.blocked : t.surface).opacity(busy || this.sending ? 0.5 : 1)
+      .accessibility_label(face.label).tooltip(face.label)
+      .when(!busy, (el) => el.cursor_pointer())
+      .when(!busy && !rec, (el) => el.hover((e) => e.bg(t.hover)))
+      .on_click((_e, c) => this.micClick(c))
+      .child(face.icon === "spinner" ? icon.spin(900) : icon);
   }
 }

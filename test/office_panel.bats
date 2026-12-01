@@ -70,7 +70,7 @@ export const unlink = (p) => { home(p); return real.unlink(p); };
 export const rmdir = (p) => { home(p); return real.rmdir(p); };
 JS
   echo '{"type":"module"}' > "$d/package.json"
-  for f in panel chat crew draw photos reactions; do sed -E 's#from "\./([a-z]+)\.js"#from "./\1.mjs"#; s#from "fs/promises"#from "./herdrfs.mjs"#' "$(mod_dir)/$f.js" > "$d/$f.mjs"; done
+  for f in panel chat crew draw photos reactions voice; do sed -E 's#from "\./([a-z]+)\.js"#from "./\1.mjs"#; s#from "fs/promises"#from "./herdrfs.mjs"#' "$(mod_dir)/$f.js" > "$d/$f.mjs"; done
   export LOH_BIN="${LOH_BIN:-$REPO_ROOT/bin/loh}"
   cat > "$d/run.mjs" <<EOF
 import { Panel } from "./panel.mjs";
@@ -1027,4 +1027,264 @@ console.log(panel.glyphKind("👍"));'
   [ "$output" = "0" ]
   run grep -c 'id("panel-log-end")' "$(mod_dir)/panel.js"
   [ "$output" = "1" ]
+}
+
+# ---------- the mic (ticket #180) ----------
+
+voice_js() {
+  command -v node >/dev/null || skip "node not installed"
+  local d="$BATS_TEST_TMPDIR/voice"
+  mkdir -p "$d"
+  for f in voice chat; do sed -E 's#from "\./([a-z]+)\.js"#from "./\1.mjs"#' "$(mod_dir)/$f.js" > "$d/$f.mjs"; done
+  printf 'import * as V from "./voice.mjs";\n%s\n' "$1" > "$d/run.mjs"
+  (cd "$d" && node run.mjs)
+}
+
+# `clock` is moved by hand; `tick(ms)` moves it and runs the timers waiting. `mic()` clicks the mic.
+MIC_JS='
+let clock = 1000000; Date.now = () => clock;
+const mic = () => click((cx) => panel.micClick(cx));
+// Lets an answered call run on, without waiting (as settle does) for one the test has not answered yet.
+const flush = async () => { for (let i = 0; i < 5; i++) await new Promise((r) => setImmediate(r)); };
+const tick = async (ms) => { clock += ms; const due = (globalThis.TIMERS || []).splice(0); for (const t of due) click((cx) => t.fn(cx)); await flush(); };
+const ok = { code: 0, stdout: "", stderr: "" };
+const argv = () => (calls() || []).map((c) => c.a.join(" "));
+'
+
+@test "mic: the timer reads minutes and seconds, and stops at 1:00" {
+  run voice_js 'console.log([0, 999, 7000, 59999, 60000, 75000, -5].map(V.micTime).join(" "), V.MIC_MAX_MS);'
+  [ "$output" = "0:00 0:00 0:07 0:59 1:00 1:00 0:00 60000" ]
+}
+
+@test "mic: each state has its own button, box line and hint, and Send is off while listening and transcribing" {
+  run voice_js '
+for (const phase of ["idle", "starting", "listening", "transcribing"]) {
+  const f = V.micFace({ phase, since: 1000, address: "t1" }, { now: 8000, address: "t1", landed: false });
+  console.log([phase, f.icon, f.label, f.live, f.time, f.hint, f.sendOff].join("|"));
+}
+console.log(V.micFace({ phase: "idle" }, { now: 0, address: "t1", landed: true }).hint);'
+  [ "${lines[0]}" = "idle|mic|Speak a message|||Enter sends · Ctrl+Enter adds a line|false" ]
+  [ "${lines[1]}" = "starting|mic|Starting the mic|||Enter sends · Ctrl+Enter adds a line|true" ]
+  [ "${lines[2]}" = "listening|stop|Stop and transcribe|Listening…|0:07|Click ■ to stop · stops by itself at 1:00|true" ]
+  [ "${lines[3]}" = "transcribing|spinner|Transcribing|Transcribing…|a few seconds|Your words go into the box to check before sending|true" ]
+  [ "${lines[4]}" = "Check it, then Enter to send" ]
+}
+
+@test "mic: seen from another agent's chat, the hint says whose box the words go to" {
+  run voice_js '
+const m = { phase: "listening", since: 0, address: "t1", name: "Sara" };
+console.log(V.micFace(m, { now: 0, address: "t2" }).hint);
+console.log(V.micFace({ ...m, phase: "transcribing" }, { now: 0, address: "t2" }).hint);'
+  [ "${lines[0]}" = "Your words go into Sara's box · stops by itself at 1:00" ]
+  [ "${lines[1]}" = "Your words go into Sara's box to check before sending" ]
+}
+
+@test "mic: each of loh's error words has its own message, and anything else shows loh's line" {
+  run voice_js '
+const e = (stderr, code = 1) => V.micError({ code, stdout: "", stderr });
+for (const w of ["nothing-heard\n", "no-mic\n", "loh: no-engine\n", "busy\n", "not-listening\n", "loh: disk full\n"]) console.log(e(w));
+console.log(e("", 7));
+console.log(V.micError(null));'
+  [ "${lines[0]}" = "Didn't catch anything. Try again, a little closer to the mic." ]
+  [ "${lines[1]}" = "No microphone found. Check it's plugged in and not muted." ]
+  [ "${lines[2]}" = "Speech-to-text isn't set up: whisper-ctranslate2 wasn't found." ]
+  [ "${lines[3]}" = "The mic is already recording somewhere else. Try again in a minute." ]
+  [ "${lines[4]}" = "The recording had already ended. Try again." ]
+  [ "${lines[5]}" = "Voice didn't work: disk full" ]
+  [ "${lines[6]}" = "Voice didn't work: loh exited 7" ]
+  [ "${lines[7]}" = "Voice didn't work: loh did not report back" ]
+}
+
+@test "mic: the words are added after a half-typed draft, trimmed, with control characters gone" {
+  run voice_js '
+console.log(JSON.stringify([V.landText("", "  What happens?\n"), V.landText("About #12:  ", "is it done?"), V.landText("first line\n", "second"), V.landText("a", "b\u0007c"), V.landText("keep", "  ")]));'
+  [ "$output" = '["What happens?","About #12: is it done?","first line\nsecond","a b c","keep"]' ]
+}
+
+@test "mic: click starts, click stops, and the words land in the box with the cursor at the end, never sent" {
+  run panel_js "$MIC_JS"'
+mic();
+const starting = panel.mic.phase;
+calls()[0].resolve(ok); await settle();
+const listening = panel.mic.phase;
+mic();
+const transcribing = panel.mic.phase;
+calls()[1].resolve({ code: 0, stdout: "What happens if the list is empty?\n", stderr: "" }); await settle();
+await tick(60000);
+console.log(JSON.stringify([starting, listening, transcribing, panel.mic.phase]));
+console.log(JSON.stringify(argv()));
+console.log(JSON.stringify([input.text, input.sel, panel.pending.length, panel.error, panel.landed, taskErrors, deadUses]));'
+  [ "$status" -eq 0 ]
+  [ "${lines[0]}" = '["starting","listening","transcribing","idle"]' ]
+  [ "${lines[1]}" = '["listen start","listen stop"]' ]
+  [ "${lines[2]}" = '["What happens if the list is empty?",{"start":34,"end":34},0,"","t1",[],[]]' ]
+}
+
+@test "mic: Send and Enter do nothing while the mic is on, so a draft is never sent mid-recording" {
+  run panel_js "$MIC_JS"'
+input.text = "half a thought";
+const tryBoth = () => { click((cx) => panel.send(cx)); click((cx) => panel.submitted({}, input, cx)); };
+mic(); tryBoth();
+calls()[0].resolve(ok); await settle(); tryBoth();
+mic(); tryBoth();
+console.log(JSON.stringify([argv(), input.text, panel.pending.length]));'
+  [ "$output" = '[["listen start","listen stop"],"half a thought",0]' ]
+}
+
+@test "mic: it stops by itself at 1:00, and the timer asks for a render each second until then" {
+  run panel_js "$MIC_JS"'
+mic(); calls()[0].resolve(ok); await settle();
+const before = globalThis.NOTIFIES;
+await tick(1000);
+const ticked = globalThis.NOTIFIES - before;
+await tick(58000);
+const at59 = [panel.mic.phase, calls().length];
+await tick(1000);
+console.log(JSON.stringify([ticked > 0, at59, panel.mic.phase, argv()[1]]));
+await tick(1000);
+console.log(calls().length, (globalThis.TIMERS || []).length, JSON.stringify([taskErrors, deadUses]));'
+  [ "${lines[0]}" = '[true,["listening",1],"transcribing","listen stop"]' ]
+  [ "${lines[1]}" = '2 0 [[],[]]' ]
+}
+
+@test "mic: a second click while starting or transcribing runs nothing more" {
+  run panel_js "$MIC_JS"'
+mic(); mic();
+const a = calls().length;
+calls()[0].resolve(ok); await settle();
+mic(); mic(); mic();
+console.log(a, calls().length, panel.mic.phase);'
+  [ "$output" = "1 2 transcribing" ]
+}
+
+@test "mic: each error leaves the box as it was, shows its words and goes back to idle" {
+  run panel_js "$MIC_JS"'
+input.text = "draft";
+mic(); calls()[0].resolve({ code: 1, stdout: "", stderr: "no-mic\n" }); await settle();
+console.log(panel.mic.phase, input.text, panel.error);
+for (const word of ["nothing-heard", "no-engine"]) {
+  mic(); const n = calls().length; calls()[n - 1].resolve(ok); await settle();
+  mic(); calls()[n].resolve({ code: 1, stdout: "", stderr: word + "\n" }); await settle();
+  console.log(panel.mic.phase, input.text, panel.error);
+}
+mic(); const n = calls().length;
+console.log(JSON.stringify(panel.error));
+calls()[n - 1].resolve(ok); await settle(); mic(); calls()[n].resolve({ code: 0, stdout: "  \n", stderr: "" }); await settle();
+console.log(panel.error, JSON.stringify([panel.notSent, panel.landed]));'
+  [ "${lines[0]}" = "idle draft No microphone found. Check it's plugged in and not muted." ]
+  [ "${lines[1]}" = "idle draft Didn't catch anything. Try again, a little closer to the mic." ]
+  [ "${lines[2]}" = "idle draft Speech-to-text isn't set up: whisper-ctranslate2 wasn't found." ]
+  [ "${lines[3]}" = '""' ]
+  [ "${lines[4]}" = "Didn't catch anything. Try again, a little closer to the mic. [false,null]" ]
+}
+
+@test "mic: loh not starting, at either end, says so and returns to idle" {
+  run panel_js "$MIC_JS"'
+mic(); calls()[0].reject(new Error("spawn loh ENOENT")); await settle();
+console.log(panel.mic.phase, panel.error);
+mic(); calls()[1].resolve(ok); await settle(); mic(); calls()[2].reject(new Error("timed out")); await settle();
+console.log(panel.mic.phase, panel.error);'
+  [ "${lines[0]}" = "idle Voice didn't work: spawn loh ENOENT" ]
+  [ "${lines[1]}" = "idle Voice didn't work: timed out" ]
+}
+
+@test "mic: the words land in the box it was started from, though Matt has moved to another agent" {
+  run panel_js "$MIC_JS"'
+mic(); calls()[0].resolve(ok); await settle();
+click((cx) => panel.select({ address: "t2", name: "Maya", rawName: "maya", status: "idle", cwd: "/ws" }, cx));
+mic(); calls().filter((c) => c.a[1] === "stop")[0].resolve({ code: 0, stdout: "for Scofield", stderr: "" }); await settle();
+console.log(JSON.stringify([input.text, panel.inputs.get("t2").text, panel.agent.rawName]));'
+  [ "$output" = '["for Scofield","","maya"]' ]
+}
+
+@test "mic: closing the panel stops the recording, so no mic stays on out of sight, even one still starting" {
+  run panel_js "$MIC_JS"'
+mic(); calls()[0].resolve(ok); await settle();
+click((cx) => panel.close(cx));
+console.log(panel.mic.phase, argv().join(","));
+calls()[1].resolve({ code: 0, stdout: "kept", stderr: "" }); await settle();
+console.log(input.text);
+click((cx) => panel.select(agent, cx));
+mic(); click((cx) => panel.close(cx));
+calls()[2].resolve(ok); await flush();
+console.log(panel.mic.phase, argv().slice(2).join(","));'
+  [ "${lines[0]}" = "transcribing listen start,listen stop" ]
+  [ "${lines[1]}" = "kept" ]
+  [ "${lines[2]}" = "transcribing listen start,listen stop" ]
+}
+
+@test "mic: an agent that leaves the crew while it is being spoken to stops the recording, from a render, where notify throws" {
+  run panel_js "$MIC_JS"'
+mic(); calls()[0].resolve(ok); await settle();
+// sync runs inside the office render, and herdr throws on cx.notify there.
+click((cx) => { const n = cx.notify; cx.notify = () => { throw new Error("notify during render"); }; try { panel.sync([], cx); panel.sync([], cx); } finally { cx.notify = n; } });
+await flush();
+console.log(panel.mic.phase, argv().join(","), JSON.stringify([taskErrors, deadUses]));'
+  [ "$status" -eq 0 ]
+  [ "$output" = "transcribing listen start,listen stop [[],[]]" ]
+}
+
+@test "mic: it is not started while a message is still going out or a full terminal window has the keyboard" {
+  run panel_js "$MIC_JS"'
+panel.sending = true; mic();
+panel.sending = false; panel.host.busy = () => true; mic();
+console.log(calls() === undefined, panel.mic.phase);'
+  [ "$output" = "true idle" ]
+}
+
+@test "mic: the landed hint goes once the box is edited or the message is sent" {
+  run panel_js "$MIC_JS"'
+const say = async (words) => { mic(); let n = calls().length; calls()[n - 1].resolve(ok); await settle(); mic(); calls()[n].resolve({ code: 0, stdout: words, stderr: "" }); await settle(); };
+await say("one");
+click((cx) => input.handlers.change({}, cx));
+const same = panel.landed;
+input.text = "one!"; click((cx) => input.handlers.change({}, cx));
+const edited = panel.landed;
+input.text = ""; await say("two");
+click((cx) => panel.send(cx));
+console.log(JSON.stringify([same, edited, panel.landed, argv().at(-1)]));'
+  [ "$output" = '["t1",null,null,"tell scofield two"]' ]
+}
+
+@test "mic: loh listen runs in the agent's folder, and stop is given long enough to transcribe a full minute" {
+  run voice_js '
+for (const verb of ["start", "stop"]) console.log(JSON.stringify(V.listenCall(verb, { cwd: "/ws" }, "/x/loh")));'
+  [ "${lines[0]}" = '{"cmd":"/x/loh","args":["listen","start"],"options":{"cwd":"/ws","timeout":10000}}' ]
+  [ "${lines[1]}" = '{"cmd":"/x/loh","args":["listen","stop"],"options":{"cwd":"/ws","timeout":120000}}' ]
+}
+
+@test "mic: the box takes the keyboard when the words land, but not from a terminal Matt has moved to" {
+  run panel_js "$MIC_JS"'
+let focused = 0; input.focus = () => { focused++; };
+const say = async () => { mic(); const n = calls().length; calls()[n - 1].resolve(ok); await settle(); mic(); calls()[n].resolve({ code: 0, stdout: "hi", stderr: "" }); await settle(); };
+await say();
+const here = focused;
+panel.host.keyboardElsewhere = () => true;
+await say();
+console.log(here, focused, input.text);'
+  [ "$output" = "1 1 hi hi" ]
+}
+
+@test "speaking: the line goes under the newest reply of the one being read, in that agent's chat only" {
+  run panel_js '
+const turns = [{ m: { role: "assistant", text: "one" }, key: "a" }, { m: { role: "assistant", text: "two" }, key: "b" }, { m: { role: "user", text: "more" }, key: "c" }];
+const at = () => panel.speakingRow(turns);
+const out = [at()];
+panel.host.speaking = () => "Scofield"; out.push(at());
+panel.host.speaking = () => "maya"; out.push(at());
+panel.host.speaking = () => "scofield"; out.push(panel.speakingRow([turns[2]]));
+console.log(JSON.stringify(out));'
+  [ "$output" = '[-1,1,-1,-1]' ]
+}
+
+@test "speaking: the log follows to the line when it appears, as it does for a new reply" {
+  run panel_js '
+panel.turns = [{ role: "assistant", text: "hello", ts: "" }];
+const theme = new Proxy({}, { get: () => "#808080" });
+const draw = () => { globalThis.SCROLLS = []; click((cx) => panel.render(theme, {}, cx)); return globalThis.SCROLLS.length; };
+const out = [draw(), draw()];
+panel.host.speaking = () => "scofield"; out.push(draw(), draw());
+panel.host.speaking = () => ""; out.push(draw());
+console.log(out.join(" "));'
+  [ "$output" = "1 0 1 0 1" ]
 }

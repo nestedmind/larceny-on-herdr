@@ -690,6 +690,24 @@ function bubble(g, x, y, label, fill, ink, k) {
     .text_size(Math.max(5, 5 * k)).font_semibold().text_color(ink).child(label);
 }
 
+// A person at the top row of a pod gets their bubble or flag higher, clear of the name tag.
+const liftOf = (p, world) => (p.place === "desk" && world.desks.find((q) => q.key === p.desk)?.side === "n" ? 11 : 0);
+
+/**
+ * The mark over someone whose reply is being read aloud: the question bubble's shape in its place, in `chip`, with
+ * three sound bars that pulse. Null while they have a question or a permission bubble, which wins. The office draws it
+ * above the night layers, so it stays bright with the lights off.
+ */
+export function speakingEl(p, k, world) {
+  if (p.state === "blocked" && (p.kind || "other") !== "other") return null;
+  const B = BOX, x = B + 7, y = B - 15 - liftOf(p, world);
+  const g = new Layer(k, 0, 0, 2 * B, 2 * B);
+  bubble(g, x, y, "", PAL.chip, PAL.chip, k);
+  const bars = [2.2, 3.8, 2.6].map((h, i) => div().id(`speak-${p.id}-bar${i}`).absolute().left((x - 2.55 + i * 2) * k).top((y - 0.5 - h / 2) * k)
+    .w(1.1 * k).h(h * k).rounded(0.55 * k).bg(PAL.screenInk).loop("opacity", { from: 0.45, to: 1, period: 600 + i * 150 }));
+  return div().id(`speak-${p.id}`).absolute().left(-B * k).top(-B * k).w(2 * B * k).h(2 * B * k).child(g.el()).children(bars);
+}
+
 // Hands on the keys: the layout says the person is typing (`typing`, where they are going), and they are at rest on their seat.
 const TYPING = (p, rest) => !!p.typing && !!rest;
 const swing = (k, skin, a, id, cx, cy, ax, ay, rev) => {
@@ -771,8 +789,7 @@ export function personEls(p, k, face, walking, world, rest = false) {
   const figure = div().absolute().left(0).top(0).w(2 * B * k).h(2 * B * k).children(ringCol ? [statusRing(x, y, k, ringCol + a)] : []).child(under.el()).children(hands).child(body.el());
   out.push(walking ? figure.id(`${p.id}-bob`).loop("top", { from: -0.5 * k, to: 0.5 * k, period: 534 }) : figure);
   // The bubble over a question or a permission prompt; a flag over anything else that blocks.
-  // A person at the top row of a pod gets it higher, clear of the name tag.
-  const up = p.place === "desk" && world.desks.find((q) => q.key === p.desk)?.side === "n" ? 11 : 0;
+  const up = liftOf(p, world);
   if (p.state === "blocked" && kind !== "other") {
     const bl = new Layer(k, 0, 0, 2 * B, 2 * B);
     const text = bubble(bl, x + 7, y - 15 - up, BLOCKED[kind][1], BLOCKED[kind][0], kind === "permission" ? PAL.eye : PAL.white, k);
