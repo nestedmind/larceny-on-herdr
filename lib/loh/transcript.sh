@@ -28,7 +28,8 @@
 #
 # Kept: user turns (typed text), assistant text, and messages other agents sent
 # in (<hc from="tN name">...</hc>), unwrapped, as {"role":"agent","from":"name"}. A long message arrives
-# with <pasted_content id="..."> around the <hc from> block: that wrapper goes too. A paste with no <hc from> inside is Matt's own turn; its wrapper is dropped too.
+# with <pasted_content id="..."> around the <hc from> block: that wrapper goes too, as do
+# picture and paste placeholders ([Image #2]) or whole pastes in front of it. A paste with no <hc from> inside is Matt's own turn; its wrapper is dropped too.
 # Left out: thinking, tool calls and results, meta and sub-agent turns,
 # <system-reminder> blocks, command echoes, <task-notification> blocks, compaction summaries and bare <hc>...</hc> notes.
 # A Discord message (<channel source="discord" ...> or source="plugin:discord:discord", text inside) is Matt's turn with
@@ -122,6 +123,23 @@ if [[ -z "$file" ]]; then
   exit 0
 fi
 
+# Which messages are another agent's, for both readings below. agent_message is
+# the text from the first <hc from=...> tag on, when all that is before it is what
+# Claude Code can put there: whitespace, the placeholders for pictures and pasted
+# or cut text, paste wrappers and whole earlier pasted blocks. With anything else
+# before the tag it is null: those are Matt's words, quoting an agent.
+# shellcheck disable=SC2016
+agent_defs='
+  def agent_message:
+    "<hc from=\"" as $tag
+    | split($tag) as $p
+    | if ($p | length) > 1
+         and ($p[0]
+           | gsub("<pasted_content id=\"[^\"]*\">[\\s\\S]*?</pasted_content id=\"[^\"]*\">"; "")
+           | gsub("<pasted_content id=\"[^\"]*\">|\\[(Image|Pasted text) #[0-9]+( \\+[0-9]+ lines)?\\]|\\[\\.\\.\\.Truncated text #[0-9]+ \\+[0-9]+ lines\\.\\.\\.\\]|\\s"; "")) == ""
+      then $tag + ($p[1:] | join($tag))
+      else null end;'
+
 # The last turn. A turn's messages come in as user lines or, while the agent
 # works, as queued_command attachments. It is Matt's if any of them is his: typed
 # (in the terminal or the office panel) or from Discord, and not one the chat
@@ -140,7 +158,7 @@ if [[ -n "$turn" ]]; then
   cut=false
   (($(wc -c <"$file") <= bytes)) || cut=true
   # shellcheck disable=SC2016
-  tail -c "$bytes" "$file" | jq -cnR --argjson cut "$cut" '
+  tail -c "$bytes" "$file" | jq -cnR --argjson cut "$cut" "$agent_defs"'
     def textof: if type == "string" then . elif type == "array" then ([.[] | select(.type == "text") | .text] | join("\n")) else "" end;
     def clean: gsub("(?s)<system-reminder>.*?</system-reminder>"; "") | gsub("^\\s+|\\s+$"; "");
     # A reply keeps the indent of its first line: it may be code, which `loh speak` skips.
@@ -164,7 +182,7 @@ if [[ -n "$turn" ]]; then
                else
                  ($t | test("^<channel source=\"(plugin:discord:)?discord\"[^>]*>")) as $discord
                  | ($t | test("^<pasted_content id=\"[^\"]*\">")) as $pasted
-                 | ($t | sub("^<pasted_content id=\"[^\"]*\">\\s*"; "") | startswith("<hc from=\"")) as $agent
+                 | (($t | agent_message) != null) as $agent
                  | .matt = (.matt or
                      (if $discord then true
                       elif ($k == null or $k == "human") and ($l.isMeta | not)
@@ -214,6 +232,8 @@ filter='
       .via = "discord"
       | .text |= (sub("^<channel [^>]*>\\s*"; "") | sub("\\s*</channel>\\s*$"; ""))
     else . end
+  | (.text | agent_message) as $a
+  | if $a != null then .text = ($a | sub("\\s*</pasted_content id=\"[^\"]*\">$"; "")) else . end
   | if (.text | test("^<pasted_content id=\"[^\"]*\">[\\s\\S]*</pasted_content id=\"[^\"]*\">$")) then
       .pasted = true
       | .text |= (sub("^<pasted_content id=\"[^\"]*\">\\s*"; "") | sub("\\s*</pasted_content id=\"[^\"]*\">$"; ""))
@@ -231,4 +251,4 @@ mark='(map(.role != "assistant") | index(true)) as $i
   | if $i != null and .[$i].role != "user" then null else $i end as $i
   | if $i != null and .[$i].pasted then .[$i].launch = true else . end
   | .[] | del(.pasted)'
-jq -cR "$filter" "$file" | jq -cs "$mark" | tail -n "$last" | jq -s .
+jq -cR "$agent_defs$filter" "$file" | jq -cs "$mark" | tail -n "$last" | jq -s .

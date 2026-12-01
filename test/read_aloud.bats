@@ -106,6 +106,115 @@ turn_over() { status_events working done; watch_once; }
   [ -z "$(spoken)" ]
 }
 
+# as_agent <before>: an agent's long message, with <before> in front of its paste.
+as_agent() { typed "$1<pasted_content id=\"a1\">
+<hc from=\"t87 maya\">Maya: the example is ready.</hc>
+</pasted_content id=\"a1\">"; }
+
+# not_matts: whatever was just typed starts a turn whose reply is not read.
+not_matts() {
+  reply "Thanks, noted."
+  turn_end
+  turn_over
+  [ -z "$(spoken)" ]
+}
+
+@test "an agent's message after an image marker is not Matt's" {
+  as_agent $'[Image #2]\n\n'
+  not_matts
+}
+
+@test "an agent's message after several image markers is not Matt's" {
+  as_agent '[Image #2] [Image #3]  '
+  not_matts
+}
+
+@test "a short agent message after an image marker, with no paste wrapper, is not Matt's" {
+  typed '[Image #2]  <hc from="t87 maya">look</hc>'
+  not_matts
+}
+
+@test "an agent's message after text placeholders is not Matt's" {
+  as_agent $'[Pasted text #1] [Pasted text #2 +40 lines]\n[...Truncated text #3 +12 lines...] '
+  not_matts
+}
+
+@test "an agent's message after an earlier pasted block is not Matt's" {
+  as_agent $'[Image #2]\n<pasted_content id="a1">\nbuild log\n</pasted_content id="a1">\n\n'
+  not_matts
+}
+
+@test "an agent's message with a picture, sent while the agent was working, is not Matt's" {
+  from_agent "start"
+  tool_call
+  queued human $'[Image #4]\n\n<pasted_content id="a1">\n<hc from="t87 maya">and this</hc>\n</pasted_content id="a1">'
+  not_matts
+}
+
+@test "an agent's message with a picture, in the shape of text and image blocks, is not Matt's" {
+  line '{type:"user",origin:{kind:"human"},message:{role:"user",content:[
+    {type:"text",text:"[Image #6]\n\n<pasted_content id=\"a1\">\n<hc from=\"t87 maya\">done</hc>\n</pasted_content id=\"a1\">\n"},
+    {type:"image",source:{type:"base64",media_type:"image/png",data:"AA=="}}]}}'
+  not_matts
+}
+
+@test "an agent's very long message after an image marker is not Matt's" {
+  # written by file: too long for an argument
+  head -c 3000000 /dev/zero | tr '\0' x >"$D/long"
+  jq -nc --rawfile b "$D/long" --arg ts "$(date -u +%Y-%m-%dT%H:%M:%S.000Z)" '{type:"user",
+    origin:{kind:"human"},uuid:"big",timestamp:$ts,message:{role:"user",content:
+    ("[Image #2]\n<pasted_content id=\"a1\">\n<hc from=\"t87 maya\">" + $b + "</hc>\n</pasted_content id=\"a1\">")}}' >>"$SESSION"
+  not_matts
+}
+
+@test "Matt's message with a picture is his" {
+  typed '[Image #1] what is wrong in this picture?'
+  reply "The legend is off."
+  turn_over
+  [ "$(spoken)" = "amy|The legend is off." ]
+}
+
+@test "Matt's pictures with no words are his" {
+  typed '[Image #1] [Image #2]'
+  reply "I see two pictures."
+  turn_over
+  [ "$(spoken)" = "amy|I see two pictures." ]
+}
+
+@test "Matt's picture and paste are his, also as the first message of a session" {
+  typed $'[Image #1]\n\n<pasted_content id="a1">\nsome log\n</pasted_content id="a1">'
+  reply "It is harmless."
+  turn_over
+  [ "$(spoken)" = "amy|It is harmless." ]
+}
+
+@test "Matt's words around an agent tag he quotes are his" {
+  from_agent "start"
+  reply "ok"
+  turn_end
+  typed $'[Image #1] why did this show up?\n<pasted_content id="a1">\n<hc from="t9 whip">PR ready</hc>\n</pasted_content id="a1">'
+  reply "Whip sent it."
+  turn_over
+  [ "$(spoken)" = "amy|Whip sent it." ]
+}
+
+@test "Matt's words between two pasted blocks are his, even when the second is an agent's message" {
+  from_agent "start"
+  reply "ok"
+  turn_end
+  typed $'<pasted_content id="a1">\nlog\n</pasted_content id="a1">\ncompare with this\n<pasted_content id="a1">\n<hc from="t9 whip">PR ready</hc>\n</pasted_content id="a1">'
+  reply "They differ."
+  turn_over
+  [ "$(spoken)" = "amy|They differ." ]
+}
+
+@test "a reply to Matt on Discord that quotes an agent tag is read" {
+  discord '<hc from="t9 whip">what is this?</hc>'
+  reply "An agent tag."
+  turn_over
+  [ "$(spoken)" = "amy|An agent tag." ]
+}
+
 @test "a reply to Matt on Discord is read" {
   discord "how is it going?"
   reply "Going well."

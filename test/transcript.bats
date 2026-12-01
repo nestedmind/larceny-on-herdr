@@ -257,6 +257,19 @@ meta_session() {
   [ "$(jq -c '[.[] | .launch // false]' <<<"$output")" = '[false,false]' ]
 }
 
+@test "transcript shows an agent message that carries a picture under the sender" {
+  {
+    printf '%s\n' '{"type":"agent-setting","agentSetting":"larceny:coordinator","sessionId":"s1"}'
+    printf '%s\n' '{"type":"user","isSidechain":false,"message":{"role":"user","content":[{"type":"text","text":"[Image #2] [Image #3]\n\n<pasted_content id=\"a1\">\n<hc from=\"t87 maya\">Maya: ready.</hc>\n</pasted_content id=\"a1\">\n"},{"type":"image"}]},"timestamp":"2026-12-01T01:00:00.000Z"}'
+    printf '%s\n' '{"type":"attachment","attachment":{"type":"queued_command","prompt":"[Image #4]  <hc from=\"t87 maya\">short one</hc>","origin":{"kind":"human"}},"timestamp":"2026-12-01T01:00:01.000Z"}'
+    printf '%s\n' '{"type":"user","isSidechain":false,"message":{"role":"user","content":"[Image #5] look at this"},"timestamp":"2026-12-01T01:00:02.000Z"}'
+  } >"$PROJ/i1.jsonl"
+  run "$LOH" transcript scofield
+  [ "$status" -eq 0 ]
+  [ "$(jq -c '[.[] | [.role, .from // "", .text]]' <<<"$output")" = \
+    '[["agent","maya","Maya: ready."],["agent","maya","short one"],["user","","[Image #5] look at this"]]' ]
+}
+
 @test "transcript shows Matt's own paste as his turn, without the pasted_content wrapper" {
   fixture long-say l1
   run "$LOH" transcript scofield
