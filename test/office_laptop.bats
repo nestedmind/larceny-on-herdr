@@ -291,3 +291,43 @@ console.log(+((Math.min(...ys) + Math.max(...ys)) / 2 - t.y).toFixed(2), +(shape
   # The pool's centre and the deck's middle, down from the table's top edge: 26 less the slide of 3.4.
   [ "$output" = "22.6 22.6" ]
 }
+
+# ---------- name tags at the table (#190) ----------
+
+@test "at a full table a person at each top-row meeting chair has the tag above, and a bottom or side chair keeps it below" {
+  run crew_js "$HELPERS"'
+const M = {meeting: "1"};
+const L = lay([T("scofield", "working", {role: "coordinator", ...M}), T("amy", "working", {role: "reviewer", ...M}), T("sheba", "working", {role: "coder", ...M}),
+  T("sucre", "working", {role: "coder", ...M}), T("whip", "working", {role: "coder", ...M}), T("yoda", "idle", {role: "advisor"}), T("sara", "idle", {role: "teacher"})]);
+const chairs = [...L.meetingSpots, L.meetSeats.yoda, L.meetSeats.sara];
+// Every one of the eight chairs is taken: who sits there, which way they face and whether the tag is up.
+console.log(chairs.map((c) => { const p = L.people.find((q) => q.place === "meeting" && q.x === c.x && q.y === c.y); return p ? p.face + ":" + p.tag.up : "empty"; }).join(" "));
+// The tag keeps its anchor under the person; only the side it goes to changes.
+console.log(L.people.filter((p) => p.place === "meeting").every((p) => p.tag.x === p.x && p.tag.y === p.y + 9));
+// Elsewhere nothing changes: the top row of a pod is up, everyone else away from the table is not.
+const rest = L.people.filter((p) => p.place !== "meeting");
+console.log(rest.every((p) => p.tag.up === (p.place === "desk" && L.desks.find((d) => d.key === p.desk).side === "n")));'
+  [ "$status" -eq 0 ]
+  # The chairs in meetingSpots order (two side, two top, two bottom), then Yoda's and Sara's side chairs.
+  [ "${lines[0]}" = "e:false w:false s:true s:true n:false n:false e:false w:false" ]
+  [ "${lines[1]}" = "true" ]
+  [ "${lines[2]}" = "true" ]
+}
+
+@test "Matt's chip at a top-row meeting chair is up too, beside Sara's tag" {
+  run crew_js "$HELPERS"'
+const L = lay([T("sara", "idle", {role: "teacher", meeting: "1"})]);
+console.log(["sara", "matt"].map((i) => L.people.find((p) => p.id === i)).map((p) => [p.id, p.place, p.face, p.tag.up].join(":")).join(" "));'
+  [ "$status" -eq 0 ]
+  [ "$output" = "sara:meeting:s:true matt:meeting:s:true" ]
+}
+
+@test "someone at a top-row meeting chair has their bubble or flag lifted clear of the tag, as at a top-row desk" {
+  run draw_js '
+const w = crew.worldFor(["api"]);
+const top = (tag) => { const p = { id: "x", name: "x", key: "x", state: "blocked", kind: "question", place: "meeting", face: "s", x: 100, y: 32, tag: { up: tag } };
+  const y = draw.speakingEl({ ...p, state: "working" }, 1, w).node; return y.kids.map((k) => k.node && k.node.props.top && k.node.props.top[0]).filter((v) => v !== undefined)[1]; };
+console.log(+(top(false) - top(true)).toFixed(2));'
+  [ "$status" -eq 0 ]
+  [ "$output" = "11" ]
+}

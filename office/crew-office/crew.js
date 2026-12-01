@@ -1433,10 +1433,11 @@ export function layoutCrew(crew, repoList = [], aspect = 0, opts = {}) {
   // The advisor and the teacher, by their cast role (so a renamed roster's), get a laptop on the table at any meeting chair.
   for (const p of people) p.laptop = p.place === "meeting" && (p.role === "advisor" || p.role === "teacher");
 
-  // Name tags sit below a person, above one who sits at the top row of a pod.
+  // Name tags sit below a person, above one who sits at the top row of a pod or of the meeting table (a top chair faces
+  // south, and the table, with any laptop, lies below it).
   for (const p of people) {
     const d = p.place === "desk" ? deskBy.get(p.desk) : null;
-    p.tag = { x: p.x, y: p.y + 9, up: !!d && d.side === "n" };
+    p.tag = { x: p.x, y: p.y + 9, up: (!!d && d.side === "n") || (p.place === "meeting" && p.face === "s") };
   }
 
   // What each desk's screen shows.
@@ -1457,21 +1458,36 @@ export function layoutCrew(crew, repoList = [], aspect = 0, opts = {}) {
 /**
  * Lay name tags out top to bottom. Each item is {id, x, y, w, h, up} in pixels (x, y the top left).
  * A tag that would cover one already placed moves clear of it: down, or up when it sits above its person.
- * Returns each tag's y by id.
+ * An item with `bounds` {top, left, right} (the highest y it may take, and the range of its x) must also stay off
+ * `blocks` ({x, y, w, h}): if moving up would pass `top`, or it would end on a block, it goes to the free place nearest
+ * the one it wanted, beside what is in the way, at its own height or at `top`.
+ * Returns each tag's y by id; `.x` holds the x of each tag by id.
  */
-export function stackTags(items) {
+export function stackTags(items, blocks = []) {
   const placed = [];
   const out = new Map();
+  out.x = new Map();
   const order = [...items].sort((a, b) => a.y - b.y || a.x - b.x || String(a.id).localeCompare(String(b.id)));
   for (const t of order) {
-    let y = t.y;
+    const under = (x, y, list) => list.find((p) => x < p.x + p.w && p.x < x + t.w && y < p.y + p.h && p.y < y + t.h);
+    let x = t.x, y = t.y;
     for (let n = 0; n < 8; n++) {
-      const hit = placed.find((p) => t.x < p.x + p.w && p.x < t.x + t.w && y < p.y + p.h && p.y < y + t.h);
+      const hit = under(x, y, placed);
       if (!hit) break;
       y = t.up ? hit.y - t.h - 1 : hit.y + hit.h + 1;
     }
-    placed.push({ x: t.x, y, w: t.w, h: t.h });
+    const b = t.bounds;
+    const all = b ? [...placed, ...blocks] : [];
+    if (b && ((y !== t.y && y < b.top) || under(x, Math.max(y, b.top), all))) {
+      const own = Math.max(t.y, b.top);
+      const xs = [t.x, ...all.flatMap((p) => [p.x - t.w - 1, p.x + p.w + 1])].filter((v) => v >= b.left && v <= b.right);
+      const free = [own, b.top].flatMap((fy) => xs.filter((fx) => !under(fx, fy, all)).map((fx) => ({ x: fx, y: fy, far: Math.abs(fx - t.x) + Math.abs(fy - own) })));
+      const best = free.sort((p, q) => p.far - q.far)[0];
+      if (best) { x = best.x; y = best.y; }
+    }
+    placed.push({ x, y, w: t.w, h: t.h });
     out.set(t.id, y);
+    out.x.set(t.id, x);
   }
   return out;
 }

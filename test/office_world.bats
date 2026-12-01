@@ -418,6 +418,21 @@ console.log(r.get("a"), r.get("b"), r.get("c"), r.get("d"), r.get("e"));'
   [ "$output" = "100 118 27 45 10" ]
 }
 
+@test "an up tag with bounds still stacks upwards where there is room, and moves sideways where there is none or a block is in the way" {
+  run crew_js "$HELPERS"'
+const bounds = {top: 4, left: 2, right: 500};
+const two = (y) => { const r = crew.stackTags([{id: "a", x: 100, y, w: 100, h: 39, up: true, bounds}, {id: "b", x: 175, y, w: 100, h: 39, up: true, bounds}]); return [r.x.get("a"), r.get("a"), r.x.get("b"), r.get("b")].join(","); };
+console.log(two(60));
+console.log(two(30));
+// A block over the left of the tag: it goes just right of it. Without bounds the block is not looked at.
+const one = (extra) => { const r = crew.stackTags([{id: "a", x: 20, y: 30, w: 100, h: 39, up: true, ...extra}], [{x: 10, y: 40, w: 55, h: 14}]); return r.x.get("a") + "," + r.get("a"); };
+console.log(one({bounds}), one({}));'
+  [ "$status" -eq 0 ]
+  [ "${lines[0]}" = "100,60,175,20" ]
+  [ "${lines[1]}" = "100,30,201,30" ]
+  [ "${lines[2]}" = "66,30 20,30" ]
+}
+
 @test "a walk from a top-row seat leaves by the outer aisle, 7 units outside the desk and 92 down" {
   run crew_js "$HELPERS"'
 const L = crew.layoutCrew([], ["api", "web"]);

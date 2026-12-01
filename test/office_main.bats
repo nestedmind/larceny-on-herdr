@@ -1952,6 +1952,88 @@ console.log(before, out.join(" "));'
   [ "$output" = "- laptop-yoda true laptop-yoda false true - false - true - false laptop-yoda true" ]
 }
 
+@test "a top-row meeting laptop is clear of its owner's name tag at scale 1 and larger, and the tag goes below again on the walk" {
+  run office_js '
+const crew = await import("./crew.mjs");
+terms().push({ address: "tsara", name: "sara", state: "live", agent: "claude", status: "working", labels: { crew: "sandbox", role: "teacher", meeting: "1", task: "api#190" } });
+const at = (w, h) => {
+  office.size = { width: w, height: h };
+  let root;
+  for (let i = 0; i < 60; i++) { later(3000); root = render(); timers.filter((t) => !t.cancelled).forEach((t) => { t.cancelled = true; t.fn({ notify() {} }); }); }
+  const k = crew.fitScale(office.size, office.layoutNow).k;
+  const p = office.layoutNow.people.find((q) => q.id === "sara");
+  const tag = find(root, "tag-tsara").props;
+  // The tag in floor px: its corner from the person, its width, and its height from its three lines (name, ticket, step).
+  const x0 = p.x * k + tag.left[0], y0 = p.y * k + tag.top[0], x1 = x0 + tag.w[0], y1 = y0 + 4 + 13 + 11 + 11;
+  const parts = find(root, "laptop-sara").kids[0].node.props;
+  const l = { x0: parts.left[0], y0: parts.top[0], x1: parts.left[0] + parts.w[0], y1: parts.top[0] + parts.h[0] };
+  const apart = x1 <= l.x0 || l.x1 <= x0 || y1 <= l.y0 || l.y1 <= y0;
+  return [+k.toFixed(2), p.face, y0 >= 0, y0 < p.y * k, apart].join(" ");
+};
+console.log(at(496, 304));
+console.log(at(1990, 1000));
+// Called away: while she walks the tag travels below her.
+const sara = terms().find((t) => t.name === "sara");
+delete sara.labels.meeting;
+sara.labels.place = "kitchen"; sara.status = "idle";
+render(); later(3000); render(); later(100); const walk = render();
+console.log(office.walks.get("sara").legs.length > 0, find(walk, "tag-tsara").props.top[0] > 0);'
+  [ "$status" -eq 0 ]
+  # scale, which way she faces, the tag on the floor, the tag above her, the tag and the laptop apart
+  [ "${lines[0]}" = "1 s true true true" ]
+  [ "${lines[1]}" = "3.42 s true true true" ]
+  [ "${lines[2]}" = "true true" ]
+}
+
+@test "a top-row meeting tag stays on the floor, off the MEETING label and off every other tag, with little or no room above the chairs" {
+  run office_js '
+const crew = await import("./crew.mjs");
+const T = (name, role, repo, extra = {}) => ({ address: "t" + name, name, state: "live", agent: "claude", status: "working", labels: { crew: "sandbox", role, task: repo ? repo + "#190" : "", ...extra } });
+const run = () => { let root; for (let i = 0; i < 60; i++) { later(3000); root = render(); timers.filter((t) => !t.cancelled).forEach((t) => { t.cancelled = true; t.fn({ notify() {} }); }); } return root; };
+// Every tag as drawn, in floor px: an agent tag is as tall as its lines, a chip 17 with its width from its name.
+const check = (terminals, w, h) => {
+  globalThis.TERMS = terminals; fresh(); office.size = { width: w, height: h };
+  const root = run(), L = office.layoutNow, k = crew.fitScale(office.size, L).k;
+  const boxes = L.people.map((p) => {
+    const n = find(root, p.agent ? "tag-" + p.agent.address : "tag-" + p.id);
+    if (!n) return null;
+    const tw = p.agent ? n.props.w[0] : p.name.length * 6.4 + 26;
+    const th = p.agent ? 4 + 13 + 11 + (p.agent.repo ? 11 : 0) : 17;
+    const x0 = p.x * k + n.props.left[0], y0 = p.y * k + n.props.top[0];
+    return { id: p.id, top: p.place === "meeting" && p.face === "s", x0, y0, x1: x0 + tw, y1: y0 + th };
+  }).filter(Boolean);
+  const lab = all(root.node).find((n) => n.kids.includes("MEETING")).props;
+  const label = { x0: lab.left[0], y0: lab.top[0], x1: lab.left[0] + "MEETING".length * lab.text_size[0] * 0.62 + 12, y1: lab.top[0] + lab.h[0] };
+  const over = (a, b) => a.x0 < b.x1 - 0.01 && b.x0 < a.x1 - 0.01 && a.y0 < b.y1 - 0.01 && b.y0 < a.y1 - 0.01;
+  const ups = boxes.filter((b) => b.top);
+  const bad = [];
+  for (const a of ups) {
+    if (a.x0 < 0 || a.y0 < 0 || a.x1 > L.W * k + 0.01) bad.push(a.id + ":floor");
+    if (over(a, label)) bad.push(a.id + ":label");
+    for (const b of boxes) if (b !== a && over(a, b)) bad.push(a.id + ":" + b.id);
+  }
+  return ups.map((b) => b.id).sort().join("+") + " " + (bad.join(",") || "clear");
+};
+const M = { meeting: "1" };
+// Sara and Matt, as on the screen Matt sent, then two agents in the top chairs: Matt takes the top left one when he is in
+// the meeting, so he is out here.
+const sara = [T("scofield", "coordinator", ""), T("sara", "teacher", "api", M)];
+const two = [T("scofield", "coordinator", "api", { ...M, matt: "out" }), ...["amy", "sheba", "sucre", "whip"].map((n) => T(n, n === "amy" ? "reviewer" : "coder", "api", M))];
+for (const crewNow of [sara, two]) for (const [w, h] of [[976, 592], [1296, 738], [1990, 1000]]) console.log(check(crewNow, w, h));
+// Six repos: the rooms have no spare width, so the top left chair is close under the label.
+const six = sara.concat(["web", "app", "docs", "infra", "tools", "api"].map((r, i) => T("zed" + i, "coder", r)));
+for (const [w, h] of [[1700, 800], [2400, 900]]) console.log(check(six, w, h));'
+  [ "$status" -eq 0 ]
+  [ "${lines[0]}" = "matt+sara clear" ]
+  [ "${lines[1]}" = "matt+sara clear" ]
+  [ "${lines[2]}" = "matt+sara clear" ]
+  [[ "${lines[3]}" == *"+"*" clear" ]]
+  [[ "${lines[4]}" == *"+"*" clear" ]]
+  [[ "${lines[5]}" == *"+"*" clear" ]]
+  [ "${lines[6]}" = "matt+sara clear" ]
+  [ "${lines[7]}" = "matt+sara clear" ]
+}
+
 @test "the laptop is drawn under the people, and with the lights off drawn again over the night" {
   run office_js "$LAPTOP"'
 const order = (root) => { const ids = all(root.node).map(id).filter(Boolean); return [ids.indexOf("laptop-yoda"), ids.indexOf("m-yoda"), ids.indexOf("laptop-night-yoda"), ids.indexOf("hit-yoda")]; };
