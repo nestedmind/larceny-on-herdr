@@ -100,7 +100,7 @@ const held = crew.standLook(seen, pong, false);
 const arrived = crew.standLook(held, pong, true);
 console.log(JSON.stringify([seen, held, arrived]));'
   [ "$status" -eq 0 ]
-  [ "$output" = '[{"mug":true,"paddle":0,"spot":null},{"mug":true,"paddle":0,"spot":null},{"mug":false,"paddle":1,"spot":"pong:0"}]' ]
+  [ "$output" = '[{"mug":true,"paddle":0,"spot":null,"laptop":false,"lapFace":null},{"mug":true,"paddle":0,"spot":null,"laptop":false,"lapFace":null},{"mug":false,"paddle":1,"spot":"pong:0","laptop":false,"lapFace":null}]' ]
 }
 
 @test "the rally goes on while both players still stand at the table, and stops once one walks off" {

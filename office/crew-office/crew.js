@@ -584,8 +584,10 @@ export function worldFor(repoNames = [], aspect = 0, names = null) {
   // is the prototype's.
   const meetingSpots = [[20, 66, "e"], [70, 66, "w"], [34, 32, "s"], [56, 32, "s"], [34, 86, "n"], [56, 86, "n"]]
     .map(([x, y, face]) => ({ ...at(meet, meet.x0 + x, y), face }));
+  // The meeting table, in world units: the floor draws it, and the laptops lie on its edges.
+  const meetTable = { ...at(meet, meet.x0 + 25, 40), w: 40, h: 36 };
   return {
-    W, H, rooms, desks, mattDesk, spots, meetingSpots,
+    W, H, rooms, desks, mattDesk, spots, meetingSpots, meetTable,
     corr: { y: topH, h: corrH },
     // The entrance in the outer left wall: its mat, the light over it and the gap in the wall,
     // all centred on the corridor.
@@ -960,13 +962,16 @@ export function restAt(at, goal, walking) {
 }
 
 /**
- * What a room puts on someone (the kitchen's mug, the table's paddle, the place at the table) as drawn: it follows where they
- * stand, as the screens do, and not where the layout is sending them, which changes up to GOAL_HOLD before they set off.
- * `prev` is what was drawn for them last; `p` the layout's look; `rest` that they stand on their goal. A first sight takes the layout's.
+ * What a room puts on someone (the kitchen's mug, the table's paddle, the place at the table, the meeting room's laptop) as
+ * drawn: it follows where they stand, as the screens do, and not where the layout is sending them, which changes up to
+ * GOAL_HOLD before they set off. `prev` is what was drawn for them last; `p` the layout's look; `rest` that they stand on
+ * their goal; `walking` that they are on their way. A first sight takes the layout's. The laptop stays on the table, so
+ * nobody who is walking has one. `lapFace` is the way the chair it was put down at faces: before they set off, the layout
+ * already gives the next chair's.
  */
-export function standLook(prev, p, rest) {
-  if (rest || !prev) return { mug: !!p.mug, paddle: p.paddle || 0, spot: p.spot || null };
-  return prev;
+export function standLook(prev, p, rest, walking = false) {
+  const look = rest || !prev ? { mug: !!p.mug, paddle: p.paddle || 0, spot: p.spot || null, laptop: !!p.laptop, lapFace: p.laptop ? p.face : null } : prev;
+  return walking && look.laptop ? { ...look, laptop: false, lapFace: null } : look;
 }
 
 /** Whether a rally is on: both table places are held by people who stand there (`look` from standLook, `walking`). */
@@ -1142,7 +1147,7 @@ export function layoutCrew(crew, repoList = [], aspect = 0, opts = {}) {
     p.state = p.agent ? p.agent.status : "off";
     p.kind = p.agent ? p.agent.kind : null;
     p.dim = !p.running && p.id !== "matt" && p.id !== "dog" && !PERSONAS.includes(p.id);
-    p.desk = null; p.place = null; p.face = "s"; p.spot = null; p.mug = false; p.paddle = 0; p.dir = 1; p.mode = null;
+    p.desk = null; p.place = null; p.face = "s"; p.spot = null; p.mug = false; p.paddle = 0; p.laptop = false; p.dir = 1; p.mode = null;
   }
   const by = (id) => people.find((p) => p.id === id);
   const wakes = [];
@@ -1424,6 +1429,9 @@ export function layoutCrew(crew, repoList = [], aspect = 0, opts = {}) {
   else if (walk) { dog.state = "sit"; dog.x = walk.x; dog.y = walk.y; dog.dir = walk.dir; }
   else { dog.state = "sleep"; dog.x = world.bed.x; dog.y = world.bed.y; }
   dog.place = "dog";
+
+  // The advisor and the teacher, by their cast role (so a renamed roster's), get a laptop on the table at any meeting chair.
+  for (const p of people) p.laptop = p.place === "meeting" && (p.role === "advisor" || p.role === "teacher");
 
   // Name tags sit below a person, above one who sits at the top row of a pod.
   for (const p of people) {

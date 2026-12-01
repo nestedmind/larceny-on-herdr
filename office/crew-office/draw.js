@@ -23,7 +23,7 @@ export const PAL = {
   desk: "#f6f1e8", deskEdge: "#d9cfbf", monitor: "#262a35", plant: "#4f9a55", plant2: "#6dbb5f", pot: "#c46a3c",
   books: ["#d9534f", "#f0ad4e", "#5bc0de", "#5cb85c", "#8e6bbf"], shelf: "#6b4a32",
   dogbed: "#c0504a", dogbedIn: "#f0e0c8", dog: "#d9a066", dogDark: "#8a5a2b", shade: "#0000002e", ball: "#ffffff",
-  paddle: "#d9483b", eye: "#1c1c22", accent: "#d9573b",
+  paddle: "#d9483b", eye: "#1c1c22", accent: "#d9573b", laptopKey: "#b9c1cc",
   work: "#3fae69", perm: "#e7a43a", q: "#4f8ff0", esc: "#d0509f", red: "#d9483b", idle: "#aab2bf",
   label: "#2b2f3ac7", labelInk: "#f6f3ec", chip: "#2b2f3a", chipInk: "#f6f3ec",
 };
@@ -482,8 +482,9 @@ export function floorLayer(world, k, mod = () => "crew-office") {
   mid(meet, () => {
     g.rr(meet.x0 + 12, 26, 66, 72, 6, PAL.rugRed); g.rr(meet.x0 + 15, 29, 60, 66, 4, PAL.rugIn);
     [[20, 50], [20, 66], [70, 50], [70, 66], [34, 32], [56, 32], [34, 86], [56, 86]].forEach(([x, y]) => chairDot(g, meet.x0 + x, y));
-    g.rr(meet.x0 + 25, 40, 40, 36, 6, PAL.woodDark);
   });
+  const mt = world.meetTable;
+  g.rr(mt.x, mt.y, mt.w, mt.h, 6, PAL.woodDark);
   at(meet, 0.5, 0, () => g.rr(meet.x0 + 26, 6, 38, 11, 2, PAL.screen));
   edge(meet, meet.x0 + 82, 108, () => plant(g, meet.x0 + 82, 108, 4.5));
   // Matt's desk near the entrance
@@ -600,6 +601,39 @@ export function glow(d, s, k) {
       .loop("left", { from: x0 * k, to: (x0 + 6) * k, period: 1440, easing: "linear" }));
   }
   return out;
+}
+
+/**
+ * A meeting-room laptop's shapes, in world units and drawing order: open, on the table edge in front of the chair of a person
+ * at (x, y) who faces `face`. From the person outwards: the deck, 0.6 inside the edge, with three key rows along the hinge and
+ * the trackpad on their side; then the lid, its screen strip towards them as on a desk's monitor. The strip is lit as a desk
+ * at work while `lit`, else dim.
+ */
+export function laptopShapes(world, { x, y, face, lit }) {
+  const t = world.meetTable;
+  // A box `du` deep, `u` into the table from the edge in front of the person, `dv` along the edge, `v` from their middle.
+  const box = (u, du, v, dv, r, fill) => {
+    if (face === "e" || face === "w") return { x: face === "e" ? t.x + u : t.x + t.w - u - du, y: y + v, w: du, h: dv, r, fill };
+    return { x: x + v, y: face === "s" ? t.y + u : t.y + t.h - u - du, w: dv, h: du, r, fill };
+  };
+  const keys = [0, 1, 2].map((i) => box(2.6 + i * 0.8, 0.55, -3.5, 7, 0.2, PAL.laptopKey));
+  return [
+    box(0.6, 4.6, -4.5, 9, 0.8, PAL.counterTop),
+    ...keys,
+    box(1.1, 1.3, -1.6, 3.2, 0.3, PAL.laptopKey),
+    box(5.2, 2.2, -4.7, 9.4, 0.7, PAL.monitor),
+    box(5.45, 0.8, -3.8, 7.6, 0.4, lit ? PAL.work + "f2" : PAL.screen + "e6"),
+  ];
+}
+
+/** A laptop (laptopShapes) as an element, in a box of its own with the id `id`. */
+export function laptopEl(world, lap, k, id) {
+  const shapes = laptopShapes(world, lap);
+  const x0 = Math.min(...shapes.map((s) => s.x)), y0 = Math.min(...shapes.map((s) => s.y));
+  const w = Math.max(...shapes.map((s) => s.x + s.w)) - x0, h = Math.max(...shapes.map((s) => s.y + s.h)) - y0;
+  const g = new Layer(k, x0, y0, w, h);
+  for (const s of shapes) g.rr(s.x, s.y, s.w, s.h, s.r, s.fill);
+  return div().id(id).absolute().left(0).top(0).w(0).h(0).child(g.el());
 }
 
 /** The ping-pong ball: a rally across the table while two people play, else resting in the middle. */
@@ -830,10 +864,11 @@ export function hitBox(id, k, onClick) {
 }
 
 /**
- * The dark of lights-off: the floor dimmed, each lit screen pooling light on its desk, the wall screen
- * kept on. Three layers in the floor's own percentage form, built once for a set of lit screens.
+ * The dark of lights-off: the floor dimmed, each lit screen pooling light on its desk (a lit meeting-room
+ * laptop a smaller pool on the table), the wall screen kept on. Three layers in the floor's own percentage
+ * form, built once for a set of lit screens and laptops.
  */
-export function nightLayers(world, lit) {
+export function nightLayers(world, lit, laptops = []) {
   const box = () => new Layer(1, 0, 0, world.W, world.H, "", true);
   const dim = box().rect(0, 0, world.W, world.H, "#060a24a8");
   const pools = box();
@@ -841,6 +876,13 @@ export function nightLayers(world, lit) {
     const col = s === "work" ? PAL.work : PAL[s];
     const y = d.side === "n" ? d.y + d.h - 6 : d.y + 6;
     [[22, "10"], [16, "18"], [11, "24"], [6, "34"]].forEach(([r, al]) => pools.circ(d.cx, y, r, col + al));
+  }
+  for (const lap of laptops.filter((l) => l.lit)) {
+    // Centred 4 units into the table from the edge in front of the chair.
+    const t = world.meetTable;
+    const cx = lap.face === "e" ? t.x + 4 : lap.face === "w" ? t.x + t.w - 4 : lap.x;
+    const cy = lap.face === "s" ? t.y + 4 : lap.face === "n" ? t.y + t.h - 4 : lap.y;
+    [[12, "0f"], [8, "1a"], [5, "29"]].forEach(([r, al]) => pools.circ(cx, cy, r, PAL.work + al));
   }
   const ws = wallScreen(world);
   [[18, "0c"], [12, "18"], [7, "28"]].forEach(([r, al]) => pools.circ(ws.x + 19, ws.y + 5, r, PAL.screenInk + al));
