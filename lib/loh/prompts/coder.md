@@ -20,6 +20,8 @@ Commands for this repo:
 
 Run tests and lint in the foreground. A command moved to the background ends your turn early and makes you look finished.
 
+While you work, run only the tests of what you changed: a test file, or a folder of them. The whole suite runs in CI on your PR: do not run it here, where it takes the machine from everyone else, and wait for CI to pass before you ask for review.
+
 Rules for this repo:
 
 {{rules}}

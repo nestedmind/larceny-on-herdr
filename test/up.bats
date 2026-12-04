@@ -114,6 +114,22 @@ LIVE='{"state":"live","status":{"state":"idle"},"labels":{"crew":"demo"}}'
   grep -qxF $'run\t--bg\t--no-parent\t--name\tamy\t--cwd\t'"$WS"$'\t--label\tcrew=demo\t--label\trole=reviewer\t--\tclaude\t--agent\tlarceny:reviewer\t--permission-mode\tauto' "$FAKE_HC_LOG"
 }
 
+# The reviewer and what it starts (its review helpers run the tests) are batch work (#233); the coordinator is not.
+@test "up starts the reviewer in a scope of the batch class, and the coordinator as it is" {
+  mkdir -p "$BATS_TEST_TMPDIR/sd"
+  printf '#!/usr/bin/env bash\nexit 0\n' >"$BATS_TEST_TMPDIR/sd/systemctl"
+  printf '#!/usr/bin/env bash\nexit 0\n' >"$BATS_TEST_TMPDIR/sd/systemd-run"
+  chmod +x "$BATS_TEST_TMPDIR/sd/systemctl" "$BATS_TEST_TMPDIR/sd/systemd-run"
+  PATH="$BATS_TEST_TMPDIR/sd:$PATH"
+  export LOH_CLASSES=on XDG_RUNTIME_DIR="$BATS_TEST_TMPDIR"
+  hc_seq get.scofield "$ABSENT" "$IDLE"
+  hc_seq get.amy "$ABSENT" "$IDLE"
+  run "$LOH" up
+  [ "$status" -eq 0 ]
+  grep -qE $'\trole=reviewer\t--\tsystemd-run\t--user\t--scope\t--quiet\t--slice=loh_batch\\.slice\t--unit=loh-batch-amy-[0-9]+-[0-9]+\t--\tclaude\t--agent\tlarceny:reviewer\t' "$FAKE_HC_LOG"
+  grep -qF $'\trole=coordinator\t--\tclaude\t--agent\tlarceny:coordinator\t' "$FAKE_HC_LOG"
+}
+
 @test "up passes pane_mode from the manifest to claude" {
   sed -i 's/^pane_mode: auto/pane_mode: default/' "$WS/.loh/workspace.md"
   hc_seq get.scofield "$ABSENT" "$IDLE"

@@ -26,11 +26,12 @@ set -euo pipefail
 # shellcheck source=lib/loh/lock.sh
 source "$(dirname "${BASH_SOURCE[0]}")/lock.sh"
 
-usage() { echo "Usage: loh status [--json | --repos | --settings | --prs | --merged <pr> <github>]" >&2; }
+usage() { echo "Usage: loh status [--json | --repos | --settings | --classes | --prs | --merged <pr> <github>]" >&2; }
 
 json=""
 repos=""
 settings=""
+classes=""
 prs=""
 only_pr=""
 only_github=""
@@ -42,6 +43,10 @@ case "${1:-}" in
     ;;
   --settings)
     settings=1
+    shift
+    ;;
+  --classes)
+    classes=1
     shift
     ;;
   --prs)
@@ -73,6 +78,52 @@ esac
 if [[ $# -gt 0 ]]; then
   usage
   exit 2
+fi
+
+# class_line <class>: "<class> <slice> weight <n|default> cap <percent|none>
+# scopes <live scopes>", as systemd has them now.
+class_line() {
+  local weight="" quota="" key value cap=none scopes
+  class_rules "$1"
+  while IFS='=' read -r key value; do
+    case "$key" in
+      CPUWeight) weight="$value" ;;
+      CPUQuotaPerSecUSec) quota="$value" ;;
+    esac
+  done < <(systemctl --user show "$CLASS_SLICE" -p CPUWeight -p CPUQuotaPerSecUSec 2>/dev/null)
+  [[ "$weight" =~ ^[0-9]+$ ]] || weight=default
+  # CPU seconds a second of the clock: "8s" is 800%, "500ms" is 50%.
+  if [[ "$quota" =~ ^([0-9]+)s$ ]]; then
+    cap="$((BASH_REMATCH[1] * 100))%"
+  elif [[ "$quota" =~ ^([0-9]+)ms$ ]]; then
+    cap="$((BASH_REMATCH[1] / 10))%"
+  elif [[ "$quota" =~ ^([0-9]+)\.([0-9])[0-9]*s$ ]]; then
+    cap="$((BASH_REMATCH[1] * 100 + BASH_REMATCH[2] * 10))%"
+  fi
+  scopes="$(systemctl --user list-units --type=scope --state=active --no-legend --plain "loh-$1-*" 2>/dev/null | grep -c . || true)"
+  printf '%s %s weight %s cap %s scopes %s\n' "$1" "$CLASS_SLICE" "$weight" "$cap" "$scopes"
+}
+
+# --classes: whether the resource classes (class_argv in common.sh) are in
+# force. Their rules are set first, as every start of a coder sets them, and
+# then read back from systemd.
+if [[ -n "$classes" ]]; then
+  why="$(class_why_off)"
+  if [[ -z "$why" ]]; then
+    for class in batch voice; do
+      class_rules "$class"
+      systemctl --user set-property --runtime "$CLASS_SLICE" "${CLASS_RULES[@]}" >/dev/null 2>&1 ||
+        why="systemd's user manager cannot be reached"
+    done
+  fi
+  if [[ -n "$why" ]]; then
+    echo "classes off ($why)"
+    exit 0
+  fi
+  echo "classes on"
+  class_line batch
+  class_line voice
+  exit 0
 fi
 
 need jq

@@ -410,6 +410,104 @@ start_and_prompt() {
 }
 
 # ---------------------------------------------------------------------------
+# Resource classes: who may have how much of the CPU
+# ---------------------------------------------------------------------------
+#
+# Work with a deadline (herdr-app's render, the desktop, the agents Matt types
+# to, the listener) is left where it starts. The rest is started in a systemd
+# user scope, inside one slice per class, and the kernel holds the class to
+# its rule whatever runs in it:
+#
+#   batch  loh_batch.slice  coders, the reviewer and all they start (tests,
+#                           builds, review helpers), one scope each. Capped
+#                           at LOH_BATCH_QUOTA (800%: half of 16 threads), and
+#                           at a fifth of the usual weight when CPUs are short.
+#   voice  loh_voice.slice  what makes and hears voices. Capped at
+#                           LOH_VOICE_QUOTA (400%), at the usual weight.
+#
+# The cap is what keeps the rest of the machine free. The weight is on the
+# slice, not on its scopes, because a weight only counts against a cgroup's
+# siblings: the slices sit beside app.slice, where herdr-app is, and the
+# scopes of one class share its part evenly. `nice` cannot do this: it orders
+# only the processes of one cgroup.
+#
+# LOH_CLASSES=off starts everything where it is, as do a machine without
+# systemd-run and a session without a systemd user manager; those two say so
+# once a session.
+
+# _class_off <why>: say once a session that the classes are off.
+_class_off() {
+  local mark="${XDG_RUNTIME_DIR:-${TMPDIR:-/tmp}}/loh-classes-off"
+  [[ ! -e "$mark" ]] || return 0
+  : >"$mark" 2>/dev/null || true
+  printf 'loh: resource classes are off (%s): coders, reviewers and voices run with no CPU cap\n' "$1" >&2
+}
+
+# class_rules <class>: set CLASS_SLICE and CLASS_RULES (systemd properties of
+# the slice) for that class, or die.
+class_rules() {
+  local quota
+  case "$1" in
+    batch)
+      quota="${LOH_BATCH_QUOTA:-800%}"
+      [[ "$quota" =~ ^[1-9][0-9]*%$ ]] || die "LOH_BATCH_QUOTA must be a percentage like 800%, got: $quota"
+      CLASS_RULES=(CPUWeight=20 "CPUQuota=$quota")
+      ;;
+    voice)
+      quota="${LOH_VOICE_QUOTA:-400%}"
+      [[ "$quota" =~ ^[1-9][0-9]*%$ ]] || die "LOH_VOICE_QUOTA must be a percentage like 400%, got: $quota"
+      CLASS_RULES=("CPUQuota=$quota")
+      ;;
+    *) die "no such class: $1" ;;
+  esac
+  CLASS_SLICE="loh_$1.slice"
+}
+
+# class_why_off: print why the classes cannot be used, or nothing when they can.
+class_why_off() {
+  if [[ "${LOH_CLASSES:-on}" == off ]]; then
+    echo "LOH_CLASSES=off"
+  elif ! command -v systemd-run >/dev/null 2>&1 || ! command -v systemctl >/dev/null 2>&1; then
+    echo "systemd-run is not installed"
+  fi
+}
+
+# class_argv <class> <name>: set CLASS_ARGV to the words that, put before a
+# command, start it in a new scope of that class named for <name>; empty when
+# the classes are off, so the command then runs as it is. The class's rule is
+# set on its slice each time (it takes a few milliseconds), which is also how
+# a session with no user manager is found.
+class_argv() {
+  local class="$1" name="$2" why
+  CLASS_ARGV=()
+  class_rules "$class"
+  [[ "$name" =~ ^[A-Za-z0-9_.-]+$ ]] || die "a scope cannot be named: $name"
+  why="$(class_why_off)"
+  if [[ -n "$why" ]]; then
+    [[ "$why" == LOH_CLASSES=off ]] || _class_off "$why"
+    return 0
+  fi
+  if ! systemctl --user set-property --runtime "$CLASS_SLICE" "${CLASS_RULES[@]}" >/dev/null 2>&1; then
+    _class_off "systemd's user manager cannot be reached"
+    return 0
+  fi
+  rm -f "${XDG_RUNTIME_DIR:-${TMPDIR:-/tmp}}/loh-classes-off"
+  # A name of its own each time: a scope lives for as long as anything started
+  # in it does, so an earlier one of the same agent may still be there.
+  CLASS_ARGV=(systemd-run --user --scope --quiet "--slice=$CLASS_SLICE"
+    "--unit=loh-$class-$name-$(date +%s)-$$" --)
+}
+
+# in_class <class> <name> -- <command...>: run the command in that class.
+in_class() {
+  local class="$1" name="$2"
+  [[ "${3:-}" == -- ]] || die "in_class: usage: in_class <class> <name> -- <command...>"
+  shift 3
+  class_argv "$class" "$name"
+  "${CLASS_ARGV[@]}" "$@"
+}
+
+# ---------------------------------------------------------------------------
 # Crew names: larceny's docs/crew-resolution.md
 # ---------------------------------------------------------------------------
 

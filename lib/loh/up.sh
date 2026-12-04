@@ -65,16 +65,20 @@ standing_live() {
 # start_standing <name> <role> <agent> <skill> <role-line> <extra-args>
 # <extra-args> is the manifest's raw string for this agent. It is split on
 # whitespace with no quote handling, glob expansion or evaluation, and added
-# after the fixed claude arguments.
+# after the fixed claude arguments. The reviewer runs test suites through its
+# review helpers, so it is batch work (class_argv); the coordinator is typed to
+# and stays where it starts.
 start_standing() {
   local name="$1" role="$2" agent="$3" skill="$4" line="$5" raw="$6"
   local -a extra=()
   read -r -a extra <<<"$raw"
   ! standing_live "$name" || return 0
+  CLASS_ARGV=()
+  [[ "$role" != reviewer ]] || class_argv batch "$name"
   start_and_prompt "$name" "$(founding_prompt "$skill" "$line")" \
     --bg --no-parent --name "$name" --cwd "$WS_ROOT" \
     --label "crew=$WS_NAME" --label "role=$role" \
-    -- claude --agent "$agent" --permission-mode "$WS_PANE_MODE" ${extra[@]+"${extra[@]}"}
+    -- ${CLASS_ARGV[@]+"${CLASS_ARGV[@]}"} claude --agent "$agent" --permission-mode "$WS_PANE_MODE" ${extra[@]+"${extra[@]}"}
   echo "started $name"
 }
 

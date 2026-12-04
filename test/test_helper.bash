@@ -3,6 +3,10 @@
 REPO_ROOT="$(cd "$BATS_TEST_DIRNAME/.." && pwd)"
 export REPO_ROOT
 
+# No test starts a real systemd scope: the resource classes (class_argv in
+# common.sh) are off unless a test turns them on over fakes (classes.bats).
+export LOH_CLASSES=off
+
 # Build a throwaway plugin tree in $PLUGIN_TREE: the real bin/loh and
 # lib/loh/common.sh, a fixture plugin.json and one fixture command, so
 # dispatch tests do not depend on which real commands exist.
