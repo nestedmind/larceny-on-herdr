@@ -117,10 +117,15 @@ export function stopSpeakingCall(agent, loh) {
 
 // ---------- the marks of a spoken message ----------
 
-/** The ping's lines `listening <name>` (at most one) and `thinking <name>` (one per agent), lower-cased. */
+/**
+ * The ping's lines `listening <name>` (at most one), `thinking <name>` (one per agent) and, while the wake word's
+ * conversation is open, `conversation <name>`, lower-cased.
+ */
 export function wakeMarks(out) {
   const marks = { listening: "", outcome: null, thinking: [] };
   for (const line of String(out || "").split("\n")) {
+    const talk = /^conversation (\S+)$/.exec(line.trim());
+    if (talk) marks.conversation = talk[1].toLowerCase();
     const m = /^(listening|thinking) (\S+)(?: (sent|failed))?$/.exec(line.trim());
     if (!m) continue;
     if (m[1] === "listening" && m[3]) marks.outcome = { name: m[2].toLowerCase(), kind: m[3] };
@@ -149,13 +154,15 @@ export function outcomeHold(marks, state, now) {
 
 /**
  * The one mark over `name`: "listening", else "sent" or "failed" (the ear's tint, `held` from outcomeHold), else
- * "speaking", else "thinking", else "". `speaking` is who is being read.
+ * "listening" while a conversation with them is open, else "speaking", else "thinking", else "". `speaking` is who is
+ * being read.
  */
 export function markOf(name, marks, speaking, held = null) {
   const who = String(name || "").toLowerCase();
   if (!who) return "";
   if (marks.listening === who) return "listening";
   if (held && held.name === who) return held.kind;
+  if (marks.conversation === who) return "listening";
   if (String(speaking || "").toLowerCase() === who) return "speaking";
   return marks.thinking.includes(who) ? "thinking" : "";
 }

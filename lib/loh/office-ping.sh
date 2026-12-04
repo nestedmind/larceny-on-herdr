@@ -74,6 +74,9 @@ if [[ -z "$listening" ]]; then
   outcome="$(listening_outcome "$root")"
   [[ -z "$outcome" ]] || printf 'listening %s\n' "$outcome"
 fi
+# "conversation <name>" while one is open: the office keeps the ear on them.
+talk="$(conversation_name "$root")"
+[[ -z "$talk" ]] || printf 'conversation %s\n' "$talk"
 while IFS= read -r name; do
   [[ -z "$name" ]] || printf 'thinking %s\n' "$name"
 done <<<"$thinking"

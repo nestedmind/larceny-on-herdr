@@ -81,6 +81,7 @@ SH
 }
 
 @test "by default a 2.5 s gap inside a message does not cut it, and a 3 s silence ends it" {
+  loh_v wake-word conversation 0 # or the stray line would follow without a name
   heard "Amy, first this" "and then that." "and a stray line"
   plan "say 1 2.5" "quiet 2.5" "say 2 1" "quiet 3.2" "say 3 1" "quiet 4"
   listen_through
@@ -88,6 +89,7 @@ SH
 }
 
 @test "pause 4 keeps a 3.5 s gap inside the message; pause 1 ends it after 1 s" {
+  loh_v wake-word conversation 0 # what comes after a message is not a follow-up here
   loh_v wake-word pause 4
   heard "Amy, first this" "and then that."
   plan "say 1 2.5" "quiet 3.5" "say 2 1" "quiet 5"
@@ -365,7 +367,7 @@ ignored() {
 
 @test "a voice that says stop in a sentence does not stop itself" {
   heard "Then Amy, stop the build, he said."
-  plan "speaking scofield" "say 1 2" "quiet 2" "hush"
+  plan "speaking scofield Then Amy, stop the build, he said." "say 1 2" "quiet 2" "hush"
   listen_through
   [ -z "$(calls)" ]
 }

@@ -73,9 +73,14 @@ Voice (all on this machine; Linux with PipeWire):
                        stderr: no-mic, no-engine
   loh wake-word off    stop listening. Exit 0
   loh wake-word status print on, off or "on (not listening)", then
-                       "pause <seconds> s". Exit 0. It is off until switched on
+                       "pause <seconds> s" and "conversation <seconds> s".
+                       Exit 0. It is off until switched on
   loh wake-word pause <seconds>
                        the silence that ends a message, 1 to 6 (default 3).
+                       Exit 0, or exit 2 for a value outside that
+  loh wake-word conversation <seconds>
+                       after a message by name, the next ones need no name until
+                       this much quiet, 0 to 120 (default 30; 0: always a name).
                        Exit 0, or exit 2 for a value outside that
   A usage error is exit 2. Any other failure is exit 1 and a "loh: ..." line.
   loh office-ping also prints voice on|off and, while a voice plays,

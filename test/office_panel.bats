@@ -1784,3 +1784,12 @@ console.log(out.join(" "));'
   [ "$status" -eq 0 ]
   [ "$output" = "sent sent thinking thinking failed failed - listening sent" ]
 }
+
+@test "ear: an open conversation ('conversation <name>') keeps the ear on the agent, over speaking and thinking, after the tint" {
+  run voice_js '
+const m = V.wakeMarks("conversation Amy\nthinking amy"), held = { name: "amy", kind: "sent", until: 1 };
+console.log([V.markOf("amy", m, ""), V.markOf("amy", m, "amy"), V.markOf("amy", m, "", held), V.markOf("scofield", m, "scofield"),
+  V.markOf("amy", V.wakeMarks("thinking amy"), ""), V.markOf("amy", V.wakeMarks("listening scofield\nconversation amy"), "")].join(" "));'
+  [ "$status" -eq 0 ]
+  [ "$output" = "listening listening sent speaking thinking listening" ]
+}

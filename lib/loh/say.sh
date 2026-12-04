@@ -71,7 +71,11 @@ speak_failure() {
   [[ "$1" != "with Matt" ]] || what="is with you in another window"
   # The agent will not answer, so it is not thinking about it.
   local root
-  if root="$(workspace_root 2>/dev/null)"; then thinking_done "$root" "$to"; fi
+  # Nor is Matt still talking with it.
+  if root="$(workspace_root 2>/dev/null)"; then
+    thinking_done "$root" "$to"
+    conversation_end "$root" "$to"
+  fi
   # "loh": its own words, not the agent's.
   bash "$(dirname "${BASH_SOURCE[0]}")/speak.sh" loh "$who $what" >/dev/null 2>&1 || true
 }

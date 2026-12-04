@@ -10,10 +10,14 @@
 #           small.en model does not load)
 #   off     save "off" and end the listener
 #   status  print on, off, or "on (not listening)" when it is on and no
-#           listener runs, then "pause <seconds> s"
+#           listener runs, then "pause <seconds> s" and "conversation <seconds> s"
 #   pause <seconds>
 #           the silence that ends a message, 1 to 6 (default 3), saved in
 #           .loh/wake-pause; read when the next message starts. Else exit 2
+#   conversation <seconds>
+#           the quiet that closes a conversation, in which messages need no
+#           name: 0 to 120 (default 30; 0 has no conversations), saved in
+#           .loh/wake-conversation; a running listener uses it at once. Else exit 2
 # Two more, used by loh itself:
 #   resume  start the listener again if the setting is on, without waiting for
 #           it (`loh up` and `loh watch`, after a restart)
@@ -35,7 +39,7 @@ set -euo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/common.sh"
 
 usage() {
-  echo "Usage: loh wake-word on|off|status|pause <seconds>" >&2
+  echo "Usage: loh wake-word on|off|status|pause <seconds>|conversation <seconds>" >&2
   exit 2
 }
 
@@ -114,8 +118,8 @@ end_listener() {
       flock -w 2 "$dir/worker.lock" true || die "the listener did not stop"
     fi
   fi
-  # A listener that was ended mid-message leaves its mark.
-  rm -f "$dir/ready" "$root/.loh/listening"
+  # A listener that was ended mid-message leaves its marks.
+  rm -f "$dir/ready" "$root/.loh/listening" "$root/.loh/conversation"
 }
 
 on() {
@@ -168,17 +172,37 @@ if [[ -n "${LOH_WAKE_WORKER:-}" ]]; then
   worker
 fi
 
-[[ $# -ge 1 ]] || usage
-if [[ $# -eq 2 && "$1" == pause ]]; then
-  # pause <seconds>: how long a silence ends a message, 1 to 6.
-  if ! [[ "$2" =~ ^[0-9]+(\.[0-9]+)?$ ]] || ! awk -v s="$2" 'BEGIN { exit !(s >= 1 && s <= 6) }'; then
-    echo "Usage: loh wake-word pause <seconds from 1 to 6>" >&2
+# set_seconds <file> <value> <min> <max>: save a number of seconds as
+# .loh/<file>, or exit 2 when it is not one from <min> to <max>.
+set_seconds() {
+  local tmp="$root/.loh/$1.tmp.$$"
+  if ! [[ "$2" =~ ^[0-9]+(\.[0-9]+)?$ ]] || ! awk -v s="$2" -v a="$3" -v b="$4" 'BEGIN { exit !(s >= a && s <= b) }'; then
+    echo "Usage: loh wake-word ${1#wake-} <seconds from $3 to $4>" >&2
     exit 2
   fi
   [[ -d "$root/.loh" ]] || die "no .loh folder in $root"
-  tmp="$root/.loh/wake-pause.tmp.$$"
   printf '%s\n' "$2" >"$tmp"
-  mv -f "$tmp" "$root/.loh/wake-pause"
+  mv -f "$tmp" "$root/.loh/$1"
+}
+
+# seconds_of <file> <default>: the number of seconds saved as .loh/<file>.
+seconds_of() {
+  local seconds="$2"
+  if [[ -f "$root/.loh/$1" ]]; then
+    read -r seconds <"$root/.loh/$1" || seconds="$2"
+  fi
+  printf '%s\n' "$seconds"
+}
+
+[[ $# -ge 1 ]] || usage
+if [[ $# -eq 2 ]]; then
+  case "$1" in
+    # pause <seconds>: how long a silence ends a message.
+    pause) set_seconds wake-pause "$2" 1 6 ;;
+    # conversation <seconds>: how long a quiet closes a conversation.
+    conversation) set_seconds wake-conversation "$2" 0 120 ;;
+    *) usage ;;
+  esac
   exit 0
 fi
 [[ $# -eq 1 ]] || usage
@@ -198,11 +222,8 @@ case "$1" in
     else
       wake_setting "$root"
     fi
-    seconds=3
-    if [[ -f "$root/.loh/wake-pause" ]]; then
-      read -r seconds <"$root/.loh/wake-pause" || seconds=3
-    fi
-    echo "pause $seconds s"
+    echo "pause $(seconds_of wake-pause 3) s"
+    echo "conversation $(seconds_of wake-conversation 30) s"
     ;;
   resume)
     [[ "$(wake_setting "$root")" == on ]] || exit 0

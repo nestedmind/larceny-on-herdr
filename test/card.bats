@@ -8,6 +8,9 @@ setup() {
   use_fake_hc
   LOH="$REPO_ROOT/bin/loh"
   export HC_TERMINAL_ID=t9
+  # `card matt=out` touches the workspace it finds: never the real one.
+  export LOH_WORKSPACE="$BATS_TEST_TMPDIR/ws"
+  mkdir -p "$LOH_WORKSPACE/.loh"
 }
 
 @test "card sets one allowed field on the agent's own terminal" {

@@ -734,6 +734,24 @@ listening_outcome() {
   printf '%s %s\n' "$name" "$outcome"
 }
 
+# conversation_name <workspace root>: print who the wake word's open
+# conversation is with, or nothing. .loh/conversation ("<name>") counts only
+# while a listener lives.
+conversation_name() {
+  local name=""
+  [[ -f "$1/.loh/conversation" ]] && wake_running "$1" || return 0
+  read -r name _ <"$1/.loh/conversation" 2>/dev/null || true
+  [[ "$name" =~ ^[a-z0-9][a-z0-9._-]*$ ]] || return 0
+  printf '%s\n' "$name"
+}
+
+# conversation_end <workspace root> [<name>]: close the wake word's conversation,
+# or only one with <name>.
+conversation_end() {
+  [[ -z "${2:-}" || "$(cat "$1/.loh/conversation" 2>/dev/null)" == "$2" ]] || return 0
+  rm -f "$1/.loh/conversation"
+}
+
 # thinking_names <workspace root>: print each agent that has a spoken message to
 # answer, one a line. .loh/thinking/<name> holds the time it was sent (and
 # "reading" once its reply is queued to be read). It is removed when the reply

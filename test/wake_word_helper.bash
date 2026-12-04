@@ -16,6 +16,7 @@ wake_setup() {
   done
   export LOH_WAKE_PYTHON="$BIN/python3" LOH_WAKE_ENGINE="$D/engine.py" LOH_WAKE_START_WAIT=10
   unset HC_TERMINAL_ID
+  export LOH
 
   # The recorders: one line per call in $D/calls.log.
   cat >"$PLUGIN_TREE/lib/loh/say.sh" <<'SH'
@@ -137,6 +138,11 @@ for line in plan:
         elif word[0] == "look":
             time.sleep(1.5)  # the listener is done with what it has been given
             subprocess.run(["bash", D + "/marks.sh", "look"], check=True)
+        elif word[0] == "turn-end":
+            # The agent's turn took the spoken message and is over (`loh watch`).
+            os.remove(WS + "/.loh/thinking/" + word[1])
+        elif word[0] == "sh":
+            subprocess.run(["bash", "-c", line.split(None, 1)[1]], check=True)
         elif word[0] == "ran":
             # How many calls had been made by now.
             calls = open(D + "/calls.log").read() if os.path.exists(D + "/calls.log") else ""
