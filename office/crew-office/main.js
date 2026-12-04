@@ -19,7 +19,7 @@ import { BLOCKED, PAL, SLOTS, ball, confettiEls, dogEls, figureBox, floorLayer, 
 import { imagePath } from "./photos.js";
 import * as fs from "fs/promises";
 import { Panel } from "./panel.js";
-import { exec, renderBegins, renderEnds } from "./programs.js";
+import { exec, noRender, RenderPrograms } from "./programs.js";
 
 // How long one render may spend building a big layer's paths before it carries on in the next one.
 // herdr stops a render at about 50 ms, so a render that built everything at once was cut off.
@@ -134,6 +134,7 @@ export default class CrewOffice extends View {
     this.anim = false;
     this.handle = cx.focus_handle();
     this.acx = cx;
+    this.programs = new RenderPrograms(cx.timer);
     // (The floor's ellipse images are found by this name, so the floor draws again once it is settled.)
     nameMod(() => {
       this.recoverFs();
@@ -553,6 +554,10 @@ export default class CrewOffice extends View {
   // sure to go out). The chrome is put back with exec; the saved plan is cleared only when that
   // worked, so a quit that dropped it is finished by the next office to start.
   async close(_cx) {
+    // From here every program starts at once; what this copy's renders still wait to start goes now, as its timers end
+    // with it.
+    noRender();
+    if (this.programs) this.programs.startWaiting();
     if (this.termBar) {
       // The full-terminal window is going (Back, the terminal ending, a layout switch): release the lock its opening set.
       const p = props() || {};
@@ -1088,9 +1093,9 @@ export default class CrewOffice extends View {
 
   timed(draw) {
     if (renderBegan(this.renders, Date.now())) console.error("office render: the one before did not finish");
-    renderBegins(this.acx.timer);
+    this.programs.renderBegins();
     const el = draw();
-    renderEnds();
+    this.programs.renderEnds();
     const ms = renderEnded(this.renders, Date.now());
     if (ms >= RENDER_SLOW_MS) console.error(`office render: ${ms} ms`);
     return el;

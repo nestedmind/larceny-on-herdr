@@ -3028,3 +3028,74 @@ console.log(office1, office.renders.n - n);'
   [ "$status" -eq 0 ]
   [ "$output" = "1 2" ]
 }
+
+# herdr shares a mod's module state between its copies, and cancels a closed copy's timers: what one copy waits to start
+# must hang on that copy alone.
+TWO_COPIES='
+const started = [];
+globalThis.EXEC_HOOK = (c, a) => { started.push(a.join(" ")); return a[0] === "lock" || a[0] === "unlock" ? Promise.resolve({ code: 0 }) : new Promise(() => {}); };
+globalThis.TERMS = globalThis.TERMS.map((t) => ({ ...t, cwd: "/work" }));
+const copy = () => { fresh(); return office; };
+const draw = (o) => { office = o; renderOnly(); };
+// The tasks that start what a render asked for: run them, or lose them as herdr does with those of a closed copy.
+const starts = () => timers.filter((t) => t.fn.name === "startWaiting");
+const lose = () => { for (const t of starts()) timers.splice(timers.indexOf(t), 1); };
+const run1 = () => { for (const t of starts()) { timers.splice(timers.indexOf(t), 1); t.fn(cx); } };
+const pings = () => started.filter((s) => s.startsWith("office-ping")).length;
+'
+
+@test "a copy whose starting task is lost with it takes no other copy's programs along" {
+  run office_js "$TWO_COPIES"'
+const a = copy(), b = copy();
+timers.length = 0; started.length = 0;
+draw(a); lose();
+draw(b); run1();
+const first = pings();
+b.pingAt = 0; draw(b); run1();
+console.log(first, pings());'
+  [ "$status" -eq 0 ]
+  [ "$output" = "1 2" ]
+}
+
+@test "an office that closes before its starting task runs still starts what its render asked for" {
+  run office_js "$TWO_COPIES"'
+const a = copy();
+timers.length = 0; started.length = 0;
+draw(a);
+a.close(cx); lose();
+console.log(pings());'
+  [ "$status" -eq 0 ]
+  [ "$output" = "1" ]
+}
+
+@test "after a render herdr cut off, closing the office starts its cleanup at once" {
+  run office_js "$TWO_COPIES"'
+const a = copy();
+a.panel.select({ address: "tscofield", name: "scofield", rawName: "scofield", cwd: "/work", status: "working", role: "coordinator" }, cx);
+a.panel.mic = { phase: "listening", agent: { address: "tscofield", name: "scofield", rawName: "scofield", cwd: "/work" } };
+a.panel.render = () => { throw new Error("interrupted"); };
+try { draw(a); } catch (_) { /* as herdr cuts it off */ }
+started.length = 0;
+a.close(cx);
+console.log(started.some((s) => s.startsWith("listen stop")));'
+  [ "$status" -eq 0 ]
+  [ "$output" = "true" ]
+}
+
+@test "a full-terminal bar closed after another copy's cut-off render unlocks at once" {
+  run office_js "$TWO_COPIES"'
+const a = copy();
+a.panel.select({ address: "tscofield", name: "scofield", rawName: "scofield", cwd: "/work", status: "working", role: "coordinator" }, cx);
+a.panel.render = () => { throw new Error("interrupted"); };
+globalThis.PROPS = { terminalBar: true, termId: "term-x:1", agent: { address: "tsheba", name: "sheba", rawName: "sheba", cwd: "/work" } };
+const bar = new Office({}, cx); bar.init({}, cx);
+globalThis.PROPS = { crew: "sandbox" };
+try { draw(a); } catch (_) { /* as herdr cuts it off */ }
+started.length = 0;
+globalThis.PROPS = { terminalBar: true, termId: "term-x:1", agent: { address: "tsheba", name: "sheba", rawName: "sheba", cwd: "/work" } };
+bar.close(cx);
+for (let i = 0; i < 10; i++) await new Promise((r) => setImmediate(r));
+console.log(started.some((s) => s.startsWith("unlock")));'
+  [ "$status" -eq 0 ]
+  [ "$output" = "true" ]
+}
