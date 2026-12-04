@@ -33,6 +33,9 @@ a_run() {
   echo "$((T0 + 100)).000" >"$R/after/time"
   echo 3.10 >"$R/before/load"
   echo 14.20 >"$R/after/load"
+  echo 2140 >"$R/before/mhz"
+  echo 1420 >"$R/after/mhz"
+  echo 79 >"$R/after/temp"
   local f
   for f in cpu memory app.cpu app.memory crew.cpu crew.memory; do pressure 5000000 >"$R/before/$f"; done
   pressure 45000000 >"$R/after/cpu"       # 40 s of 100: 40%
@@ -71,6 +74,7 @@ report() { LOH_WORKSPACE="$WS" run --separate-stderr env PATH="$BIN" "$LOH" load
   diff <(printf '%s\n' "$output") - <<'EOF'
 Load test: 2 suites of 8 workers, 60 s of background talk, 100 s in all
 Power profile: balanced. Load average: 3.10 before, 14.20 after
+CPU clock: 2140 MHz before the load, 1420 MHz at its end. Hottest sensor: 79 °C at its end
 
 Office render (probe, 20 runs): median 19 ms, 99th 29 ms, longest 29 ms, cut off 0
   target: none cut off, 99th under 50 ms: met
@@ -241,4 +245,18 @@ PY
   LOH_WORKSPACE="$WS" TMPDIR="$BATS_TEST_TMPDIR/tmp" run --separate-stderr env PATH="$BIN" "$LOH" loadtest --suites 0 --talk 1
   [ -d "$BATS_TEST_TMPDIR/tmp" ]
   [ -z "$(ls "$BATS_TEST_TMPDIR/tmp")" ]
+}
+
+@test "a run with no clock speed says nothing of it" {
+  rm "$R/before/mhz"
+  report
+  [ "$status" -eq 0 ]
+  [[ "$output" != *"CPU clock"* ]]
+}
+
+@test "a probe whose every render was cut off has no times to give" {
+  printf '%s\n' "1050 interrupted" "1052 interrupted" >"$R/probe.log"
+  report
+  [ "$status" -eq 1 ]
+  [[ "$output" == *$'Office render (probe, 2 runs): none finished, cut off 2\n'* ]] || { echo "$output"; return 1; }
 }

@@ -36,6 +36,9 @@
 #   - CPU and memory pressure (the share of the time something waited): of the
 #     machine, of the crew's cgroup (where the suites ran) and of herdr-app's
 #   - memory available, swap used and pages swapped in during the run
+#   - the cores' clock speed before the load and at its end, and the hottest
+#     sensor: a laptop that is hot or short of power slows every core down as
+#     more of them work, and that alone can put a render over its limit
 #
 # --keep <folder> keeps the run's files there (logs and counts, no audio);
 # `loh loadtest report <folder>` prints the report of a kept run again.
@@ -134,8 +137,14 @@ report() {
   took="$(awk -v a="$began" -v b="$ended" 'BEGIN { printf "%.0f\n", b - a }')"
   printf 'Load test: %s of %s, %s s of background talk, %s s in all\n' \
     "$(plural "$suites" suite)" "$(plural "$workers" worker)" "$talk" "$took"
-  printf 'Power profile: %s. Load average: %s before, %s after\n\n' \
+  printf 'Power profile: %s. Load average: %s before, %s after\n' \
     "${profile:-unknown}" "$(value "$r/before/load")" "$(value "$r/after/load")"
+  if [[ -s "$r/before/mhz" && -s "$r/after/mhz" ]]; then
+    printf 'CPU clock: %s MHz before the load, %s MHz at its end' "$(value "$r/before/mhz")" "$(value "$r/after/mhz")"
+    [[ ! -s "$r/after/temp" ]] || printf '. Hottest sensor: %s °C at its end' "$(value "$r/after/temp")"
+    echo
+  fi
+  echo
 
   # The probe's renders: a line a run, "<time> <ms>|interrupted|failed".
   local stats n median top longest cut failed line ok
@@ -145,6 +154,7 @@ report() {
     failed="$(grep -c ' failed$' "$r/probe.log" || true)"
     read -r n median top longest <<<"${stats:-0 0 0 0}"
     line="Office render (probe, $((n + cut)) runs): median $median ms, 99th $top ms, longest $longest ms, cut off $cut"
+    ((n > 0)) || line="Office render (probe, $cut runs): none finished, cut off $cut"
     [[ "$failed" == 0 ]] || line+=", $(plural "$failed" run) failed"
     printf '%s\n' "$line"
     ok=met
@@ -328,6 +338,10 @@ snapshot() {
     cat "$dir/memory.pressure" >"$to/app.memory" 2>/dev/null || rm -f "$to/app.memory"
   fi
   awk '$1 == "pswpin" { print $2 }' /proc/vmstat >"$to/pswpin" 2>/dev/null || true
+  # The mean of the cores' clocks, and the hottest of the sensors.
+  awk -F: '/^cpu MHz/ { sum += $2; n++ } END { if (n) printf "%.0f\n", sum / n }' /proc/cpuinfo >"$to/mhz" 2>/dev/null || true
+  cat /sys/class/thermal/thermal_zone*/temp 2>/dev/null | sort -n | tail -n 1 |
+    awk '{ printf "%.0f\n", $1 / 1000 }' >"$to/temp" || true
   grep -E '^(MemAvailable|SwapTotal|SwapFree):' /proc/meminfo >"$to/meminfo" 2>/dev/null || true
   [[ -z "$office_ws" || ! -f "$office_ws/.loh/office-renders" ]] || cp "$office_ws/.loh/office-renders" "$to/office-renders"
 }
@@ -501,6 +515,8 @@ EOF
     "profile=$(powerprofilesctl get 2>/dev/null || echo unknown)" >"$run/meta"
   echo "loh loadtest: loading the machine for about $((talk + 35)) s" >&2
   crew_cgroup="$(cgroup_dir $$)"
+  app_cgroup=""
+  snapshot idle
   for ((i = 0; i < suites; i++)); do
     # shellcheck disable=SC2016 # $1 is the inner shell's: the number of workers
     setsid bash -c 'for ((w = 0; w < $1; w++)); do while :; do :; done & done; wait' suite "$workers" &
@@ -509,9 +525,11 @@ EOF
     ((i > 0)) || { sleep 0.2; crew_cgroup="$(cgroup_dir "$!")"; }
   done
   pid="$(pgrep -x herdr-app 2>/dev/null | head -n 1)" || pid=""
-  app_cgroup=""
   [[ -z "$pid" ]] || app_cgroup="$(cgroup_dir "$pid")"
   snapshot before
+  # The clock and the load as they were with nothing started.
+  cp "$run/idle/mhz" "$run/idle/load" "$run/before/" 2>/dev/null || true
+  rm -rf "$run/idle"
   probing=""
   if [[ -d "$run/probe" ]]; then
     probe_loop &
