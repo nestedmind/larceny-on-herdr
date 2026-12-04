@@ -23,7 +23,8 @@ sent_count() { [ "$(sent | wc -l)" -eq "$1" ]; }
   heard "Amy, the first one is long." "Amy, the second."
   plan "say 1 3" "quiet 3.5" "say 2 1.5" "quiet 3.5"
   listen_through
-  [[ "$output" =~ transcription\ abandoned\ after\ 0\.[5-9]\ s\ \(2\.[0-9]\ s\ of\ audio\) ]] || { echo "$output"; return 1; }
+  [[ "$output" =~ transcription\ abandoned\ after\ 0\.[5-9]\ s\ \(2\.[0-9]\ s\ of\ audio\):\ number\ 1, ]] || { echo "$output"; return 1; }
+  grep -qE ' the transcriber is ready again, after [0-9.]+ s$' <<<"$output"
   # The first was never known to be for anyone: nothing is said of it.
   [ "$(sent)" = 'say|--queue|amy|🎙 The second.|from=' ]
   [[ "$(calls)" != *"didn't catch"* ]]
@@ -186,4 +187,77 @@ PY
   sleep 1
   # Nothing is being said, and the names are still read again.
   [ "$(grep -c '^ls ' "$D/hc.log")" -gt "$before" ]
+}
+
+# A machine too busy for the deadlines: killing the worker at every one would
+# never hear a "stop", and each load adds to the load (#246 review).
+@test "looks that take longer than their deadline are waited for after the first is abandoned, so stop still stops the voice" {
+  echo 0.8 >"$D/slow"
+  heard "the tests all pass and" "Scofield, stop."
+  plan "speaking scofield" "say 1 2" "say 2 1" "quiet 2" "hush"
+  listen_through
+  calls | grep -qx 'speak|stop' || { echo "$output"; return 1; }
+  [ "$(grep -c ' transcription abandoned after ' <<<"$output")" -eq 1 ]
+  grep -q ' number 1, the deadlines are 2 times longer for now$' <<<"$output"
+}
+
+@test "a transcriber that never answers is ended less and less often, up to a limit" {
+  echo 60 >"$D/slow"
+  export LOH_WAKE_QUICK_DEADLINE=0.2 LOH_WAKE_PATIENCE_MAX=0.8
+  heard "blah blah blah"
+  plan "speaking scofield" "say 1 9" "quiet 1" "hush" hold
+  loh_v wake-word on
+  wait_for 15 grep -q ' number 5, ' "$WS/.loh/wake/log"
+  # 0.2 s, then 0.4 s, then 0.8 s each: never sooner.
+  local took
+  took="$(sed -n 's/.* transcription abandoned after \([0-9.]*\) s .*/\1/p' "$WS/.loh/wake/log" | head -n 5 | tr '\n' ' ')"
+  [[ "$took" =~ ^0\.[23]\ 0\.[45]\ 0\.[89]\ 0\.[89]\ 0\.[89]\ $ ]] || { echo "$took"; return 1; }
+}
+
+@test "the deadlines come back down after a while without an abandoned transcription" {
+  : >"$D/hang"
+  export LOH_WAKE_PATIENCE_FOR=1
+  heard "blah blah blah" "more blah blah"
+  plan "say 1 3" "quiet 3.5" "sh sleep 1.5; : >$D/hang" "say 2 3" "quiet 3.5"
+  listen_through
+  [ "$(grep -c ' number [12], the deadlines are 2 times longer for now$' <<<"$output")" -eq 2 ] || { echo "$output"; return 1; }
+}
+
+@test "what is said while a new worker loads is heard, however long the load took" {
+  : >"$D/hang-final"
+  export LOH_WAKE_BACKLOG=0.2
+  cat >>"$D/engine.py" <<'PY'
+
+
+def load(self):
+    if os.path.exists(D + "/loaded"):
+        time.sleep(1.5)  # the second worker's models
+    open(D + "/loaded", "w").close()
+
+
+Engine.load = load
+PY
+  # The first message's words wait for the new worker, and the second is said
+  # meanwhile: by then it is further behind than the backlog allows.
+  heard "Amy, tell me about the first one." "Amy, the second."
+  plan "say 1 3" "quiet 3.5" "sh sleep 0.5" "say 2 1.5" "quiet 3.5"
+  listen_through
+  grep -q ' transcription abandoned after ' <<<"$output"
+  [ "$(sent | wc -l)" -eq 2 ] || { echo "$output"; return 1; }
+  sent | grep -qx 'say|--queue|amy|🎙 The second.|from='
+  # The wait for the worker shows in the lag.
+  [[ "$output" =~ \(final\)\ in\ 0\.[0-9]+\ s,\ lag\ [1-9] ]] || { echo "$output"; return 1; }
+}
+
+@test "a listener that is killed takes its worker with it, also in the middle of a transcription" {
+  : >"$D/hang"
+  heard "blah blah blah"
+  plan "say 1 3" "quiet 3.5" hold
+  export LOH_WAKE_QUICK_DEADLINE=30
+  loh_v wake-word on
+  wait_for 10 test ! -e "$D/hang"
+  local listener
+  listener="$(pgrep -f "$PLUGIN_TREE/lib/loh/wake_word.py")"
+  kill -KILL "$listener"
+  wait_for 5 test -z "$(pgrep -f "$PLUGIN_TREE/lib/loh/wake_worker.py")"
 }

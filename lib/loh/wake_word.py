@@ -69,10 +69,17 @@ QUICK_DEADLINE = 2.0  # seconds a quick look may take,
 FINAL_DEADLINE = 4.0  # and a message's words: this, or 1.5 times their audio if that is more
 START_DEADLINE = 60.0  # seconds the worker has to load its models
 BACKLOG = 10.0  # seconds: with no message being heard, frames older than this are dropped
-STUCK = 150.0  # seconds on one frame, longer than any deadline: the listener ends itself
+PATIENCE = 2  # after a transcription is abandoned the deadlines are this many times longer,
+PATIENCE_MAX = 16.0  # each time again, up to this many seconds (a longer deadline stays as it is),
+PATIENCE_FOR = 60.0  # and shorter by as much for every so many seconds without another
 BEAT_MIC = 10.0  # seconds without a frame from the microphone that stop the heartbeat
 NAMES_EVERY = 10.0  # seconds between two readings of the crew's names
 MAX_SPEECH = frames(60)
+# Seconds on one frame after which the listener ends itself. More than a
+# message's longest wait: its words written ahead and then asked for again, each
+# to its deadline (1.5 times the longest message and its closing pause), and a
+# worker loaded for each.
+STUCK = 2 * 1.5 * (60 + 4) + 2 * START_DEADLINE + 30
 FOLLOW_UP = frames(6)  # after the name alone, how long the message may take
 TAIL = frames(0.3)  # after a voice ends, its echo is still not Matt
 CHIME = frames(0.8)  # the chime is heard for 0.4 s, from a moment after it is asked for
@@ -611,15 +618,21 @@ class Asked:
         self.pcm, self.hotwords, self.final = pcm, hotwords, final
         self.lag = lag  # how late the listener came to it
         self.seconds = len(pcm) / 2 / RATE
+        self.asked = time.monotonic()
         self.sent = self.finished = None  # when the worker got it and answered
         self.text = ""
         self.done = False  # answered, or abandoned
         self.lost = False  # abandoned: there are no words
 
-    def deadline(self):
+    def deadline(self, patience=1):
+        """Seconds the worker has for it. patience (Ears.patience) lengthens a
+        short deadline; a long one is long enough."""
         if not self.final:
-            return float(os.environ.get("LOH_WAKE_QUICK_DEADLINE", QUICK_DEADLINE))
-        return max(float(os.environ.get("LOH_WAKE_FINAL_DEADLINE", FINAL_DEADLINE)), 1.5 * self.seconds)
+            base = float(os.environ.get("LOH_WAKE_QUICK_DEADLINE", QUICK_DEADLINE))
+        else:
+            base = max(float(os.environ.get("LOH_WAKE_FINAL_DEADLINE", FINAL_DEADLINE)), 1.5 * self.seconds)
+        most = float(os.environ.get("LOH_WAKE_PATIENCE_MAX", PATIENCE_MAX))
+        return max(base, min(base * patience, most))
 
 
 class Ears:
@@ -628,6 +641,18 @@ class Ears:
     The worker does one transcription at a time. A request that misses its
     deadline (Asked.deadline, counted from when the worker got it) is abandoned:
     the worker is killed, a new one is started, and the request has no words.
+    A request asked for while a worker loads waits for it first, so it can
+    take the load's time and its own deadline.
+
+    A machine too busy for the deadlines must not have its worker killed again
+    and again: every load costs about 3 s of CPU, and a look that is always
+    abandoned never hears a "stop". So each abandoned transcription doubles
+    the deadlines that follow (patience), up to PATIENCE_MAX seconds, and they
+    come back down one step for every PATIENCE_FOR seconds without another.
+    At the most, then, a worker is killed every PATIENCE_MAX seconds, and a look
+    that takes less than that is heard, late, as it was before there were
+    deadlines.
+
     Only the frame loop's thread calls this; a thread per worker reads its
     answers into a queue.
     """
@@ -642,6 +667,10 @@ class Ears:
         self.flying = None  # the request the worker has
         self.next = None  # the one that waits for it to be free
         self.fails = 0  # workers in a row that stopped before they were ready
+        self.patience = 1  # how many times longer the deadlines are (see above)
+        self.abandoned = None  # when a transcription was last abandoned,
+        self.count = 0  # and how many have been
+        self.spared = None  # since when audio is not dropped as backlog (lose)
 
     def start(self):
         self.life += 1
@@ -698,8 +727,16 @@ class Ears:
         if not self.ready:
             return self.started + float(os.environ.get("LOH_WAKE_START_DEADLINE", START_DEADLINE))
         if self.flying is not None:
-            return self.flying.sent + self.flying.deadline()
+            return self.flying.sent + self.flying.deadline(self.patient())
         return None
+
+    def patient(self):
+        """How many times longer the deadlines are now."""
+        every = float(os.environ.get("LOH_WAKE_PATIENCE_FOR", PATIENCE_FOR))
+        while self.patience > 1 and time.monotonic() - self.abandoned >= every:
+            self.patience //= PATIENCE
+            self.abandoned += every
+        return self.patience
 
     def take(self, wait_for=None):
         """Take the worker's answers. With wait_for, a request, until that one
@@ -748,28 +785,42 @@ class Ears:
             if not answer["ready"]:
                 raise EngineError(answer.get("error", "the engine did not load"))
             self.ready, self.fails = True, 0
+            if self.life > 1:
+                log("the transcriber is ready again, after %.1f s" % (time.monotonic() - self.started))
         elif "error" in answer:
             raise EngineError(answer["error"])
         elif a is not None:
             a.text, a.finished, a.done = answer.get("text", ""), time.monotonic(), True
             self.flying = None
-            # What it cost, and how late the listener came to it: never the words.
+            # What it cost, and how late the listener came to it (a wait for a
+            # worker to load is part of that): never the words.
             log(
                 "transcribed %.1f s of audio (%s) in %.2f s, lag %.2f s"
-                % (a.seconds, "final" if a.final else "quick", a.finished - a.sent, a.lag)
+                % (a.seconds, "final" if a.final else "quick", a.finished - a.sent, a.lag + a.sent - a.asked)
             )
 
     def lose(self, a):
+        """The worker is gone, and what it had has no words. The time that
+        took, and a new worker's load, is not Matt's doing: what he said from
+        then on is not dropped as backlog (main)."""
+        self.spared = time.monotonic()
         if a is not None:
             a.lost = a.done = True
             self.flying = None
+            self.spared = a.sent
 
     def abandon(self):
         """The deadline passed: end the worker and start another."""
         a = self.flying
         if a is None:
             raise EngineError("the transcriber did not start in time")
-        log("transcription abandoned after %.1f s (%.1f s of audio)" % (time.monotonic() - a.sent, a.seconds))
+        now = time.monotonic()
+        self.patient()
+        self.patience, self.abandoned, self.count = self.patience * PATIENCE, now, self.count + 1
+        log(
+            "transcription abandoned after %.1f s (%.1f s of audio): number %d, the deadlines are %d times longer for now"
+            % (now - a.sent, a.seconds, self.count, self.patience)
+        )
         self.lose(a)
         self.stop()
         self.start()
@@ -1090,9 +1141,12 @@ class Listener:
         if not s.drop and (ended or len(s.audio) >= min(ECHO_KEEP + new, ECHO_LONG)):
             names = self.crew.names()
             asked = time.monotonic()
-            heard = self.transcribe(s, False)  # "" when abandoned: nothing stops the voice
+            heard = self.transcribe(s, False)
             self.check_took = time.monotonic() - asked
-            if self.interrupts(s, heard, names):
+            if s.lost:
+                # Not heard: what it holds is looked at again with the next piece.
+                s.audio = s.audio[-ECHO_LONG:]
+            elif self.interrupts(s, heard, names):
                 self.crew.stop_voice()
                 # Matt may go on at once, to whoever he cut off.
                 if s.speaker in names:
@@ -1317,9 +1371,16 @@ def main():
             while item is not None:
                 # With no message being heard, what is far behind is not worth
                 # hearing late: it is dropped, so the listener is at the
-                # microphone again at once.
+                # microphone again at once. Not what came while a worker was
+                # held on what it never answered, or since, while another
+                # loaded (Ears.lose): what Matt said meanwhile is heard.
                 behind, dropped = time.monotonic() - item[5], 0
-                while item is not None and listener.idle() and time.monotonic() - item[5] > backlog:
+                while (
+                    item is not None
+                    and listener.idle()
+                    and time.monotonic() - item[5] > backlog
+                    and (ears.spared is None or item[5] < ears.spared)
+                ):
                     item, dropped = heard.get(), dropped + 1
                 if dropped:
                     log("dropped %.1f s of audio: %.1f s behind with no message being heard"

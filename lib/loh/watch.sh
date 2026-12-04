@@ -399,13 +399,20 @@ fi
 
 # A listener that died, or is stuck (wake_running), is started again: looked at
 # every LOH_WATCH_WAKE_EVERY seconds (default 15) for as long as loh watch runs.
+# A start that fails (no microphone, no engine) loads the models to find out,
+# so the wait doubles after each, up to LOH_WATCH_WAKE_MAX seconds (default
+# 600), and is the usual one again once the listener is up.
 wake_guard() {
   # read's timeout is the wait: no process is left behind when this is ended.
-  local never
+  local never every="${LOH_WATCH_WAKE_EVERY:-15}" wait
+  wait="$every"
   exec {never}<> <(:)
-  while ! read -r -t "${LOH_WATCH_WAKE_EVERY:-15}" -u "$never" _; do
-    [[ "$(wake_state "$open_root")" == down ]] || continue
-    LOH_WORKSPACE="$open_root" "$LOH_ROOT/bin/loh" wake-word resume || true
+  while ! read -r -t "$wait" -u "$never" _; do
+    if [[ "$(wake_state "$open_root")" != down ]]; then
+      wait="$every"
+    elif ! LOH_WORKSPACE="$open_root" "$LOH_ROOT/bin/loh" wake-word resume; then
+      wait="$(jq -n --argjson w "$wait" --argjson m "${LOH_WATCH_WAKE_MAX:-600}" '[$w * 2, $m] | min')"
+    fi
   done
 }
 guard=""

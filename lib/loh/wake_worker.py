@@ -11,15 +11,32 @@ engine's models and answers one request at a time over its pipes:
        or {"error": "..."}
 
 Whatever the engine prints goes to the listener's log, never into the pipe.
+It ends when the listener does, however that ends.
 """
 
+import ctypes
 import importlib.util
 import json
 import os
+import signal
 import sys
 
 
+def die_with_parent():
+    """A listener that is killed has no chance to end its worker: the kernel
+    does (Linux: PR_SET_PDEATHSIG). Elsewhere the worker ends when its current
+    request does, at the end of its input."""
+    parent = os.getppid()
+    try:
+        ctypes.CDLL(None, use_errno=True).prctl(1, signal.SIGKILL)
+    except (OSError, AttributeError):
+        return
+    if os.getppid() != parent:  # it went between the two
+        os._exit(0)
+
+
 def main():
+    die_with_parent()
     pipe = os.fdopen(os.dup(1), "wb")
     os.dup2(2, 1)
     sys.stdout = sys.stderr
