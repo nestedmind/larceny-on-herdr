@@ -1,5 +1,6 @@
 # shellcheck shell=bash
-# loh office-ping [--lights on|off] [--seen <stamp>]: record that an office tab is open.
+# loh office-ping [--lights on|off [--seen <stamp>]] [--renders <counts>]: record
+# that an office tab is open.
 #
 # The office runs this every 5 seconds while it is on screen. It writes the
 # time, in seconds, to <workspace>/.loh/office-open. `loh watch` reads it
@@ -13,14 +14,19 @@
 # the last lights command the office applied; it is stored beside the state, so
 # the status can tell a state that already follows the pending command from one
 # that predates it.
+# --renders <counts> is the office's count of its own renders since it started
+# (rendersArg in crew.js): it is written, with the time, to
+# <workspace>/.loh/office-renders, which `loh loadtest` reads before and after a
+# run.
 set -euo pipefail
 # shellcheck source=common.sh
 source "$(dirname "${BASH_SOURCE[0]}")/common.sh"
 
 shown=""
 seen=""
+renders=""
 usage() {
-  echo "Usage: loh office-ping [--lights on|off] [--seen <stamp>]" >&2
+  echo "Usage: loh office-ping [--lights on|off [--seen <stamp>]] [--renders <counts>]" >&2
   exit 2
 }
 if [[ $# -ge 2 && "$1" == "--lights" && "$2" =~ ^(on|off)$ ]]; then
@@ -31,6 +37,12 @@ if [[ $# -ge 2 && "$1" == "--lights" && "$2" =~ ^(on|off)$ ]]; then
     shift 2
   fi
 fi
+if [[ $# -ge 2 && "$1" == "--renders" ]]; then
+  # "<since> <renders> <cut> <slow> <longest> [<ms>:<renders>,...]", all numbers.
+  [[ "$2" =~ ^[0-9]+(\ [0-9]+){4}(\ ([0-9]+:[0-9]+(,[0-9]+:[0-9]+)*)?)?$ ]] || usage
+  renders="$2"
+  shift 2
+fi
 [[ $# -eq 0 ]] || usage
 root="$(workspace_root)" || exit 1
 [[ -d "$root/.loh" ]] || die "no .loh folder in $root"
@@ -40,6 +52,10 @@ mv -f "$tmp" "$root/.loh/office-open"
 if [[ -n "$shown" ]]; then
   printf '%s %s %s\n' "$shown" "$(date +%s)" "$seen" >"$tmp"
   mv -f "$tmp" "$root/.loh/office-lights-shown"
+fi
+if [[ -n "$renders" ]]; then
+  printf '%s %s\n' "$(date +%s)" "${renders% }" >"$tmp"
+  mv -f "$tmp" "$root/.loh/office-renders"
 fi
 # The office reads the lights choice `loh office lights` saved from this line
 # ("lights <on|off> <stamp>"), so it needs no command of its own.

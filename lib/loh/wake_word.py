@@ -5,7 +5,8 @@ voice detector find speech, and transcribes the first two seconds of it. Only
 speech that starts with a crew name is kept: it gets a chime, is recorded until
 a pause, transcribed whole and sent to that agent. The audio is only ever in
 memory, and nothing said is written to the log; each message sent gets a line
-of when its stages were done.
+of when its stages were done, each transcription one of what it cost, and a
+listener that falls behind the microphone says by how much (see Pace).
 
 A message sent opens a conversation with that agent (see Conversation): until it
 closes, speech without a name is kept too, and goes to that agent.
@@ -54,6 +55,8 @@ SHORT = frames(2.2)  # speech no longer than this is a short message, and it
 SHORT_PAUSE = frames(1.0)  # ends after this pause, if it reads as finished
 LONG_DRAFT = frames(0.6)  # the pause in longer speech after which it is written
 BEHIND = 0.3  # seconds: a frame this old has been followed by others unread
+LATE = 1.0  # seconds behind the microphone from which the log says so,
+LATE_EVERY = 5.0  # and how often it says it again while that lasts
 MAX_SPEECH = frames(60)
 FOLLOW_UP = frames(6)  # after the name alone, how long the message may take
 TAIL = frames(0.3)  # after a voice ends, its echo is still not Matt
@@ -566,10 +569,47 @@ class Conversation:
             self.close()
 
 
+class Pace:
+    """How far the listener is behind the microphone, for the log. The loop that
+    takes the frames says which one it has in hand; look, called from another
+    thread, can then tell a listener that is held on one frame, when the loop
+    itself can say nothing."""
+
+    def __init__(self, waiting):
+        self.waiting = waiting  # how many frames have come and are not yet taken
+        self.hand = None  # (when it came, when it was taken) of the frame in hand
+        self.since = None  # when it fell behind
+        self.worst = 0.0
+        self.said = None  # when the log last said so
+
+    def take(self, came):
+        self.hand = (came, time.monotonic())
+
+    def done(self):
+        self.hand = None
+
+    def look(self):
+        now, hand, waiting = time.monotonic(), self.hand, self.waiting()
+        if hand is None and waiting:
+            return  # between two frames
+        lag, held = (now - hand[0], now - hand[1]) if hand else (0.0, 0.0)
+        if lag >= LATE:
+            if self.since is None:
+                self.since = now
+            self.worst = max(self.worst, lag)
+            if self.said is None or now - self.said >= LATE_EVERY:
+                self.said = now
+                log("behind: lag %.1f s, %d frames waiting, %.1f s on one frame" % (lag, waiting, held))
+        elif self.since is not None:
+            log("caught up: behind for %.1f s, lag at most %.1f s" % (now - self.since, self.worst))
+            self.since, self.worst, self.said = None, 0.0, None
+
+
 class Listener:
     def __init__(self, engine, crew, captured=lambda: 0):
         self.engine, self.crew = engine, crew
         self.captured = captured  # how many frames the microphone has given
+        self.at = None  # when the frame in hand came
         self.before = collections.deque(maxlen=PRE_ROLL)
         self.speech = None
         # [name, frames left, started, chimed] after the name alone
@@ -609,7 +649,7 @@ class Listener:
         """Take one frame, the index'th from the microphone. voice_on says a
         voice was playing as it arrived (or `loh listen` recording), text what it
         was reading and speaker whose it was, and at when it arrived."""
-        at = time.monotonic() if at is None else at
+        self.at = at = time.monotonic() if at is None else at
         frame = self.hush_chime(index, frame)
         if voice_on:
             self.tail = TAIL
@@ -716,8 +756,15 @@ class Listener:
         s.name = name
 
     def transcribe(self, s, final):
-        text = self.engine.transcribe(s.pcm(), self.crew.hotwords(), final).strip()
+        pcm = s.pcm()
+        asked = time.monotonic()
+        text = self.engine.transcribe(pcm, self.crew.hotwords(), final).strip()
         s.written = time.monotonic()
+        # What it cost, and how late the listener came to it: never the words.
+        log(
+            "transcribed %.1f s of audio (%s) in %.2f s, lag %.2f s"
+            % (len(pcm) / 2 / RATE, "final" if final else "quick", s.written - asked, asked - (self.at or asked))
+        )
         return text
 
     @staticmethod
@@ -965,6 +1012,13 @@ def main():
             captured[0] += 1
 
     threading.Thread(target=drain, daemon=True).start()
+    pace = Pace(heard.qsize)
+
+    def watch():
+        while True:
+            time.sleep(1)
+            pace.look()
+
     try:
         first = heard.get(timeout=10)
     except queue.Empty:
@@ -982,11 +1036,15 @@ def main():
             with open(os.path.join(dir, "ready"), "w") as f:
                 f.write("ready\n")
             log("listening")
+            threading.Thread(target=watch, daemon=True).start()
             item = heard.get()
             while item is not None:
+                pace.take(item[5])
                 listener.feed(*item)
+                pace.done()
                 item = heard.get()
             listener.end()
+            pace.look()  # a listener that was behind says it has caught up
         except Exception as e:  # the engine, after an upgrade or on bad input
             fail(dir, "no-engine", repr(e))
         log("the microphone closed")

@@ -277,7 +277,7 @@ lights_file() { echo "$WS/.loh/office-lights"; }
   for bad in "--lights" "--lights dim" "off" "--dark on" "--seen 5" "--lights on --seen x"; do
     run --separate-stderr "$LOH" office-ping $bad
     [ "$status" -eq 2 ]
-    [[ "$stderr" == *"Usage: loh office-ping [--lights on|off] [--seen <stamp>]"* ]]
+    [[ "$stderr" == *"Usage: loh office-ping [--lights on|off [--seen <stamp>]] [--renders <counts>]"* ]]
   done
 }
 

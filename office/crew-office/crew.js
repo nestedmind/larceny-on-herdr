@@ -100,12 +100,54 @@ export function reposCall(agent, loh) {
 export const OFFICE_PING_MS = 5000;
 
 /** The command that tells loh an office is open (`loh office-ping`): `loh watch` then leaves the notices to the toasts. */
-export function pingCall(agent, loh, lights, seen) {
+export function pingCall(agent, loh, lights, seen, renders) {
   // `lights` (true: on) is what the office shows now, so `loh office lights` can say it; `seen` is the stamp of the last
-  // command it applied, so the status knows whether that state already follows the pending command.
+  // command it applied, so the status knows whether that state already follows the pending command. `renders` is the
+  // office's count of its own renders (rendersArg), which loh keeps for `loh loadtest`.
   const args = lights === undefined ? ["office-ping"] : ["office-ping", "--lights", lights ? "on" : "off"];
   if (lights !== undefined && /^\d+$/.test(String(seen || ""))) args.push("--seen", String(seen));
+  if (renders) args.push("--renders", renders);
   return { cmd: loh || "loh", args, options: { cwd: (agent && agent.cwd) || undefined, timeout: 5000 } };
+}
+
+/** A render that takes this long, in ms, is a slow one: half of the 50 ms at which herdr stops a render. */
+export const RENDER_SLOW_MS = 25;
+// Renders are counted by their whole milliseconds, and all of this many or more together.
+const RENDER_MS_TOP = 100;
+
+/**
+ * The office's count of its own renders since `since` (ms): how many ended (`n`), how many of those were slow, how
+ * many began and never ended (`cut`: herdr stopped them, or they threw), the longest, and how many took each number
+ * of whole milliseconds.
+ */
+export function newRenders(since) {
+  return { since, n: 0, slow: 0, cut: 0, max: 0, ms: new Map(), open: null };
+}
+
+/** A render begins at `now`. True when the one before never ended, which is how a cut-off render is found. */
+export function renderBegan(r, now) {
+  const cut = r.open !== null;
+  if (cut) r.cut += 1;
+  r.open = now;
+  return cut;
+}
+
+/** The render that began has ended at `now`: counts it and gives the ms it took. */
+export function renderEnded(r, now) {
+  const ms = Math.max(0, Math.round(now - r.open));
+  r.open = null;
+  r.n += 1;
+  if (ms >= RENDER_SLOW_MS) r.slow += 1;
+  if (ms > r.max) r.max = ms;
+  const key = Math.min(ms, RENDER_MS_TOP);
+  r.ms.set(key, (r.ms.get(key) || 0) + 1);
+  return ms;
+}
+
+/** The counts as `loh office-ping --renders` takes them: "<since> <n> <cut> <slow> <max> <ms>:<renders>,...". */
+export function rendersArg(r) {
+  const times = [...r.ms.keys()].sort((a, b) => a - b).map((k) => `${k}:${r.ms.get(k)}`).join(",");
+  return `${r.since} ${r.n} ${r.cut} ${r.slow} ${r.max} ${times}`;
 }
 
 /** The command that asks where the reactions are kept (loh react --dir). Same folder rules as reposCall. */

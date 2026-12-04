@@ -9,7 +9,7 @@
 import { View, div, image } from "gpui-kit";
 import { v_flex, h_flex, h_resizable, resizable_panel } from "gpui-base";
 import { terminals, panes, run, exec, appHome, notify, props, theme, settings, layout, shared, setShared, openOverlay, closeOverlay, focused, window as appWindow } from "herdr";
-import { OFFICE_PING_MS, confettiPieces, pingCall, newToasts, toastStep, toastDismiss, toastPhase, TOAST_SLIDE_MS, seededRand, rallyOf, standLook, MATT_SEAT_HOLD, mattSeatedAt, restAt, screensSeen, screenAtRest, snapStay, LIGHTS_KEY, LIGHTS_SEEN_KEY, lightsFrom, lightsSignal, lightsValue, chimeSignal, chimeCall, chimePlayCall, cheerDone, PAD, TYPING_HOLD, aspectOf, doArgs, findNode as findNodeById, entryFor, floorKey, focusArrived, idleMinutesOf, mattTypingAt, newMemory, pickIdleMs, recoveryFor, chatGone, clampPanelW, crewOf, fullTerminalOverlay, termId, modNameOf, modScanCall, resolveModName, holdersAcquire, holdersRelease, panelWidthKey, PANEL_MIN, serialQueue, settingsCall, termHeld, fitScale, fullscreenPlan, restoreSteps, stageBg, layoutCrew, legsOf, prsCall, PRS_EVERY_MS, REPOS_EVERY_MS, lockCall, nextGoal, officePane, pathTo, pickWorkspace, posAt, repoNames, reposCall, crewCall, namesOf, reactDirCall, reactDirOf, stackTags, stageSize, startCall, startPlan, unlockCall, walkChain, WALK_SPEED, workspaceDir, mattOutOf, backCall, hiddenAt, mattOutStep } from "./crew.js";
+import { OFFICE_PING_MS, RENDER_SLOW_MS, newRenders, renderBegan, renderEnded, rendersArg, confettiPieces, pingCall, newToasts, toastStep, toastDismiss, toastPhase, TOAST_SLIDE_MS, seededRand, rallyOf, standLook, MATT_SEAT_HOLD, mattSeatedAt, restAt, screensSeen, screenAtRest, snapStay, LIGHTS_KEY, LIGHTS_SEEN_KEY, lightsFrom, lightsSignal, lightsValue, chimeSignal, chimeCall, chimePlayCall, cheerDone, PAD, TYPING_HOLD, aspectOf, doArgs, findNode as findNodeById, entryFor, floorKey, focusArrived, idleMinutesOf, mattTypingAt, newMemory, pickIdleMs, recoveryFor, chatGone, clampPanelW, crewOf, fullTerminalOverlay, termId, modNameOf, modScanCall, resolveModName, holdersAcquire, holdersRelease, panelWidthKey, PANEL_MIN, serialQueue, settingsCall, termHeld, fitScale, fullscreenPlan, restoreSteps, stageBg, layoutCrew, legsOf, prsCall, PRS_EVERY_MS, REPOS_EVERY_MS, lockCall, nextGoal, officePane, pathTo, pickWorkspace, posAt, repoNames, reposCall, crewCall, namesOf, reactDirCall, reactDirOf, stackTags, stageSize, startCall, startPlan, unlockCall, walkChain, WALK_SPEED, workspaceDir, mattOutOf, backCall, hiddenAt, mattOutStep } from "./crew.js";
 import { speakingSignal, stopSpeakingCall, listenCall, VOICE_PING_MS, voiceCall, voiceSignal, listeningSignal, listeningCall, listeningMark, listeningError, wakeMarks, markOf, outcomeHold } from "./voice.js";
 
 // What draws each voice mark (voice.js markOf).
@@ -125,6 +125,8 @@ export default class CrewOffice extends View {
       return;
     }
     this.size = { width: 640, height: 480 };
+    // This office's count of its own renders, which each ping hands to loh (see render).
+    this.renders = newRenders(Date.now());
     // The open chat: { pane, address, name, agent } or null. The pane is a split beside this one.
     this.chat = null;
     this.sig = null;
@@ -781,7 +783,7 @@ export default class CrewOffice extends View {
     this.wakeIn(every);
     // The ping says what the office shows, and its answer carries the choice of `loh office lights on|off`; one not seen
     // yet is applied as the button would. The continuation runs in cx.spawn with its own cx: the render's is dead by then.
-    const c = pingCall({ cwd: dir }, (props() || {}).loh, this.lights, this.lightsSeen);
+    const c = pingCall({ cwd: dir }, (props() || {}).loh, this.lights, this.lightsSeen, rendersArg(this.renders));
     cx.spawn(async (cx) => {
       let r = null;
       try { r = await exec(c.cmd, c.args, c.options); } catch (_) { /* loh is missing: the desktop notices stay on */ }
@@ -1073,8 +1075,19 @@ export default class CrewOffice extends View {
     });
   }
 
+  // Every render is timed. herdr stops one at about 50 ms and keeps the last good frame, so a render that began and
+  // never came back here is found when the next one begins. The counts go to loh with each ping, for `loh loadtest`;
+  // a slow or a cut-off render also gets a line in herdr's log.
   render(cx) {
     if (this.termBar) return this.renderTermBar();
+    if (renderBegan(this.renders, Date.now())) console.error("office render: the one before did not finish");
+    const el = this.draw(cx);
+    const ms = renderEnded(this.renders, Date.now());
+    if (ms >= RENDER_SLOW_MS) console.error(`office render: ${ms} ms`);
+    return el;
+  }
+
+  draw(cx) {
     const t = theme();
     const dark = !!settings().dark;
     const list = terminals();
