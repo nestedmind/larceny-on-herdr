@@ -46,7 +46,7 @@ Load test: 2 suites of 8 workers, 60 s of background talk, 116 s in all
 Power profile: balanced. Load average: 4.72 before, 22.96 after
 CPU clock: 2327 MHz before the load, 1364 MHz at its end. Hottest sensor: 77 °C at its end
 
-Office render (probe, 34 runs): median 0 ms, 99th 0 ms, longest 0 ms, cut off 34
+Office render (probe, 34 runs): none finished, cut off 34
   target: none cut off, 99th under 50 ms: MISSED
 Office render (open office): not measured (no open office reported its renders during the run)
 Spoken message: not sent
