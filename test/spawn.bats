@@ -75,8 +75,8 @@ setup() {
   hc_seq get.sucre "$ABSENT" "$IDLE"
   run "$LOH" spawn sucre api 12
   [ "$status" -eq 0 ]
-  grep -qE $'\ttask=api#12\t--\tsystemd-run\t--user\t--scope\t--quiet\t--slice=loh_batch\\.slice\t--unit=loh-batch-sucre-[0-9]+-[0-9]+\t--\tclaude\t--agent\tlarceny:sucre\t--permission-mode\tauto$' "$FAKE_HC_LOG"
-  grep -qxF -- "--user set-property --runtime loh_batch.slice CPUWeight=20 CPUQuota=300%" "$BATS_TEST_TMPDIR/systemctl.log"
+  grep -qE $'\ttask=api#12\t--\tsystemd-run\t--user\t--scope\t--quiet\t--slice=loh_batch\\.slice\t--unit=loh-batch-sucre-[0-9]+-[0-9]+\t-p\tCPUQuota=100%\t--\tclaude\t--agent\tlarceny:sucre\t--permission-mode\tauto$' "$FAKE_HC_LOG"
+  grep -qxF -- "--user set-property --runtime loh_batch.slice CPUWeight=20 CPUQuota=200%" "$BATS_TEST_TMPDIR/systemctl.log"
 }
 
 @test "spawn tells the coder to run the tests of its change, and to leave the whole suite to CI" {

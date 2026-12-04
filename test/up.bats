@@ -126,7 +126,7 @@ LIVE='{"state":"live","status":{"state":"idle"},"labels":{"crew":"demo"}}'
   hc_seq get.amy "$ABSENT" "$IDLE"
   run "$LOH" up
   [ "$status" -eq 0 ]
-  grep -qE $'\trole=reviewer\t--\tsystemd-run\t--user\t--scope\t--quiet\t--slice=loh_batch\\.slice\t--unit=loh-batch-amy-[0-9]+-[0-9]+\t--\tclaude\t--agent\tlarceny:reviewer\t' "$FAKE_HC_LOG"
+  grep -qE $'\trole=reviewer\t--\tsystemd-run\t--user\t--scope\t--quiet\t--slice=loh_batch\\.slice\t--unit=loh-batch-amy-[0-9]+-[0-9]+\t-p\tCPUQuota=100%\t--\tclaude\t--agent\tlarceny:reviewer\t' "$FAKE_HC_LOG"
   grep -qF $'\trole=coordinator\t--\tclaude\t--agent\tlarceny:coordinator\t' "$FAKE_HC_LOG"
 }
 

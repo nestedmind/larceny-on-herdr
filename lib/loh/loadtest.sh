@@ -521,7 +521,7 @@ EOF
   # The suites are batch work, as a coder's tests are.
   class_argv batch loadtest
   batch=off
-  [[ ${#CLASS_ARGV[@]} -eq 0 ]] || batch="${CLASS_RULES[1]#CPUQuota=}"
+  [[ ${#CLASS_ARGV[@]} -eq 0 ]] || batch="${CLASS_RULES[1]#CPUQuota=}, each scope at ${CLASS_SCOPE_RULES[0]#CPUQuota=}"
   printf '%s\n' "suites=$suites" "workers=$workers" "talk=$talk" \
     "profile=$(powerprofilesctl get 2>/dev/null || echo unknown)" "batch=$batch" >"$run/meta"
   echo "loh loadtest: loading the machine for about $((talk + 35)) s" >&2

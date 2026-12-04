@@ -255,17 +255,17 @@ SH
   for t in timeout date; do [ -e "$BIN/$t" ] || ln -s "$(type -P "$t")" "$BIN/$t"; done
   LOH_CLASSES=on XDG_RUNTIME_DIR="$BATS_TEST_TMPDIR" LOH_BATCH_QUOTA=250% LOH_WORKSPACE="$WS" \
     run --separate-stderr env PATH="$BIN" "$LOH" loadtest --suites 2 --workers 1 --talk 4
-  [[ "$output" == *"Batch work: capped at 250%"* ]] || { echo "$output"; echo "$stderr"; return 1; }
-  grep -qE -- '^--user --scope --quiet --slice=loh_batch\.slice --unit=loh-batch-loadtest-suite0-[0-9]+-[0-9]+ -- timeout 304 bash -c ' "$D/systemd-run.log"
-  grep -qE -- '--unit=loh-batch-loadtest-suite1-[0-9]+-[0-9]+ -- timeout 304 bash -c ' "$D/systemd-run.log"
+  [[ "$output" == *"Batch work: capped at 250%, each scope at 125%"* ]] || { echo "$output"; echo "$stderr"; return 1; }
+  grep -qE -- '^--user --scope --quiet --slice=loh_batch\.slice --unit=loh-batch-loadtest-suite0-[0-9]+-[0-9]+ -p CPUQuota=125% -- timeout 304 bash -c ' "$D/systemd-run.log"
+  grep -qE -- '--unit=loh-batch-loadtest-suite1-[0-9]+-[0-9]+ -p CPUQuota=125% -- timeout 304 bash -c ' "$D/systemd-run.log"
 }
 
 @test "the report says whether batch work was capped" {
   report
   [[ "$output" != *"Batch work"* ]]
-  echo batch=300% >>"$R/meta"
+  echo "batch=200%, each scope at 100%" >>"$R/meta"
   report
-  [[ "$output" == *$'\nBatch work: capped at 300%\n'* ]] || { echo "$output"; return 1; }
+  [[ "$output" == *$'\nBatch work: capped at 200%, each scope at 100%\n'* ]] || { echo "$output"; return 1; }
   sed -i 's/^batch=.*/batch=off/' "$R/meta"
   report
   [[ "$output" == *$'\nBatch work: no cap (the resource classes are off)\n'* ]]

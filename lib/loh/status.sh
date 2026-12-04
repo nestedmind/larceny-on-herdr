@@ -81,9 +81,10 @@ if [[ $# -gt 0 ]]; then
 fi
 
 # class_line <class>: "<class> <slice> weight <n|default> cap <percent|none>
-# scopes <live scopes>", as systemd has them now.
+# [each scope <percent>] scopes <live scopes>". The weight and the cap are as
+# systemd has them now; a scope's cap is what the next one will be given.
 class_line() {
-  local weight="" quota="" key value cap=none scopes
+  local weight="" quota="" key value cap=none scopes each=""
   class_rules "$1"
   while IFS='=' read -r key value; do
     case "$key" in
@@ -101,7 +102,8 @@ class_line() {
     cap="$((BASH_REMATCH[1] * 100 + BASH_REMATCH[2] * 10))%"
   fi
   scopes="$(systemctl --user list-units --type=scope --state=active --no-legend --plain "loh-$1-*" 2>/dev/null | grep -c . || true)"
-  printf '%s %s weight %s cap %s scopes %s\n' "$1" "$CLASS_SLICE" "$weight" "$cap" "$scopes"
+  [[ ${#CLASS_SCOPE_RULES[@]} -eq 0 ]] || each=" each scope ${CLASS_SCOPE_RULES[0]#CPUQuota=}"
+  printf '%s %s weight %s cap %s%s scopes %s\n' "$1" "$CLASS_SLICE" "$weight" "$cap" "$each" "$scopes"
 }
 
 # --classes: whether the resource classes (class_argv in common.sh) are in

@@ -14,12 +14,12 @@ setup() {
   D="$BATS_TEST_TMPDIR/fake"
   mkdir -p "$BIN" "$D" "$BATS_TEST_TMPDIR/run"
   export D LOH_CLASSES=on XDG_RUNTIME_DIR="$BATS_TEST_TMPDIR/run"
-  unset LOH_BATCH_QUOTA LOH_VOICE_QUOTA
+  unset LOH_BATCH_QUOTA LOH_BATCH_SCOPE_QUOTA LOH_VOICE_QUOTA
   fake systemctl <<'SH'
 printf '%s\n' "$*" >>"$D/systemctl.log"
 [[ ! -e "$D/no-manager" ]] || { echo "Failed to connect to bus: No medium found" >&2; exit 1; }
 case "$*" in
-  *" show loh_batch.slice "*) printf 'CPUWeight=20\nCPUQuotaPerSecUSec=3s\n' ;;
+  *" show loh_batch.slice "*) printf 'CPUWeight=20\nCPUQuotaPerSecUSec=2s\n' ;;
   *" show loh_voice.slice "*) printf 'CPUWeight=[not set]\nCPUQuotaPerSecUSec=4s\n' ;;
   *" list-units "*loh-batch-*) printf 'loh-batch-sucre-1-2.scope loaded active running x\nloh-batch-amy-3-4.scope loaded active running x\n' ;;
 esac
@@ -52,15 +52,27 @@ without() {
 
 @test "class_argv gives the words that start a command in a scope of the batch class, and caps the class" {
   class_argv batch sucre
-  [ "${#CLASS_ARGV[@]}" -eq 7 ]
+  [ "${#CLASS_ARGV[@]}" -eq 9 ]
   [ "${CLASS_ARGV[*]:0:5}" = "systemd-run --user --scope --quiet --slice=loh_batch.slice" ]
   [[ "${CLASS_ARGV[5]}" =~ ^--unit=loh-batch-sucre-[0-9]+-[0-9]+$ ]]
-  [ "${CLASS_ARGV[6]}" = "--" ]
-  [ "$(cat "$D/systemctl.log")" = "--user set-property --runtime loh_batch.slice CPUWeight=20 CPUQuota=300%" ]
+  # Each scope has half the class's cap, so one wide suite cannot spend it all.
+  [ "${CLASS_ARGV[*]:6}" = "-p CPUQuota=100% --" ]
+  [ "$(cat "$D/systemctl.log")" = "--user set-property --runtime loh_batch.slice CPUWeight=20 CPUQuota=200%" ]
 }
 
-@test "the voice class is capped and keeps the usual weight" {
+@test "a scope's cap is half the class's, or LOH_BATCH_SCOPE_QUOTA" {
+  LOH_BATCH_QUOTA=350% class_argv batch sucre
+  [ "${CLASS_ARGV[7]}" = "CPUQuota=175%" ]
+  LOH_BATCH_QUOTA=400% LOH_BATCH_SCOPE_QUOTA=120% class_argv batch sucre
+  [ "${CLASS_ARGV[7]}" = "CPUQuota=120%" ]
+  LOH_BATCH_SCOPE_QUOTA=lots run --separate-stderr class_argv batch sucre
+  [ "$status" -eq 1 ]
+  [[ "$stderr" == *"LOH_BATCH_SCOPE_QUOTA must be a percentage like 100%, got: lots"* ]]
+}
+
+@test "the voice class is capped and keeps the usual weight, and its scopes have no cap of their own" {
   class_argv voice piper
+  [ "${#CLASS_ARGV[@]}" -eq 7 ]
   [ "${CLASS_ARGV[4]}" = "--slice=loh_voice.slice" ]
   [[ "${CLASS_ARGV[5]}" =~ ^--unit=loh-voice-piper-[0-9]+-[0-9]+$ ]]
   [ "$(cat "$D/systemctl.log")" = "--user set-property --runtime loh_voice.slice CPUQuota=400%" ]
@@ -78,7 +90,7 @@ EOF2
 @test "a cap that is not a percentage, an unknown class and a bad name are refused" {
   LOH_BATCH_QUOTA=half run --separate-stderr class_argv batch sucre
   [ "$status" -eq 1 ]
-  [[ "$stderr" == *"LOH_BATCH_QUOTA must be a percentage like 300%, got: half"* ]]
+  [[ "$stderr" == *"LOH_BATCH_QUOTA must be a percentage like 200%, got: half"* ]]
   run --separate-stderr class_argv fast sucre
   [ "$status" -eq 1 ]
   [[ "$stderr" == *"no such class: fast"* ]]
@@ -91,7 +103,7 @@ EOF2
   run in_class batch sucre -- bash -c 'echo "ran $1"; exit 7' x here
   [ "$status" -eq 7 ]
   [ "$output" = "ran here" ]
-  [[ "$(cat "$D/systemd-run.log")" =~ ^--user\ --scope\ --quiet\ --slice=loh_batch.slice\ --unit=loh-batch-sucre-[0-9]+-[0-9]+\ --\ bash\ -c ]]
+  [[ "$(cat "$D/systemd-run.log")" =~ ^--user\ --scope\ --quiet\ --slice=loh_batch.slice\ --unit=loh-batch-sucre-[0-9]+-[0-9]+\ -p\ CPUQuota=100%\ --\ bash\ -c ]]
 }
 
 @test "with no systemd-run the command runs as it is, with one warning a session" {
@@ -141,7 +153,7 @@ EOF2
   [ "$status" -eq 0 ] || { echo "$output"; return 1; }
   diff <(printf '%s\n' "$output") - <<'EOF2'
 classes on
-batch loh_batch.slice weight 20 cap 300% scopes 2
+batch loh_batch.slice weight 20 cap 200% each scope 100% scopes 2
 voice loh_voice.slice weight default cap 400% scopes 0
 EOF2
 }
