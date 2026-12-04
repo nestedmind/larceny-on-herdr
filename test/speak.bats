@@ -57,6 +57,82 @@ release() { local f="${D:?}/hold"; rm -f "$f"; }
   [ ! -s "$WS/.loh/speaking" ]
 }
 
+# slow_voice: a piper that makes "first " and then, while $D/piper-hold is there,
+# no more (with $D/piper-mute, nothing before that); a player that notes the
+# first it gets, then all of it.
+slow_voice() {
+  : >"$D/piper-hold"
+  fake piper <<'SH'
+cat >/dev/null
+[[ ! -e "$D/piper-mute" ]] || while [[ -e "$D/piper-hold" ]]; do sleep 0.05; done
+printf 'first '
+while [[ -e "$D/piper-hold" ]]; do sleep 0.05; done
+printf 'rest'
+: >"$D/piper-done"
+SH
+  fake pw-play <<'SH'
+first="$(head -c 5)"
+printf 'start|%s|%s\n' "$first" "$(cat "$WS/.loh/speaking" 2>/dev/null)" >>"$D/play.log"
+rest="$(cat)"
+printf 'end|%s%s\n' "$first" "$rest" >>"$D/play.log"
+SH
+}
+made() { rm -f "${D:?}/piper-hold"; }
+
+@test "the voice is streamed: it plays before piper has made the whole text, with the speaking mark and the lock held" {
+  slow_voice
+  loh_v speak amy "One. Two."
+  wait_for 5 plays start 1
+  [ ! -e "$D/piper-done" ]
+  grep -qx 'start|first|amy' "$D/play.log"
+  [ "$(cat "$WS/.loh/speaking")" = amy ]
+  ! idle
+  made
+  all_done 1
+  grep -qx 'end|first rest' "$D/play.log"
+  [ ! -e "$WS/.loh/speaking" ]
+}
+
+@test "until the first audio is made, there is no speaking mark and the thinking mark stays" {
+  slow_voice
+  : >"$D/piper-mute"
+  think amy "123 reading"
+  loh_v speak amy hi
+  sleep 0.5
+  [ ! -e "$WS/.loh/speaking" ]
+  [ -f "$WS/.loh/thinking/amy" ]
+  [ ! -e "$D/play.log" ]
+  made
+  all_done 1
+  [ ! -e "$WS/.loh/thinking/amy" ]
+}
+
+@test "speak stop ends a voice that is still being made" {
+  slow_voice
+  loh_v speak amy "One. Two."
+  wait_for 5 plays start 1
+  loh_v speak stop
+  idle
+  [ ! -e "$WS/.loh/speaking" ]
+  made
+  sleep 0.4
+  [ ! -e "$D/piper-done" ]
+  ! grep -q '^end' "$D/play.log"
+}
+
+@test "the player gets raw audio at the voice's own sample rate" {
+  fake pw-play <<'SH'
+printf '%s\n' "$*" >>"$D/args.log"
+cat >/dev/null
+printf 'end|x\n' >>"$D/play.log"
+SH
+  echo '{"audio": {"sample_rate": 16000}}' >"$LOH_VOICES_DIR/en_GB-jenny_dioco-medium.onnx.json"
+  loh_v speak amy hi
+  loh_v speak sara hi # no .onnx.json: piper's usual rate
+  all_done 2
+  diff "$D/args.log" <(printf -- '--raw --rate %s --channels 1 --format s16 -\n' 16000 22050)
+}
+
 @test "only one voice plays at a time, in arrival order" {
   : >"$D/hold"
   loh_v speak amy one
@@ -159,8 +235,7 @@ SH
   fake piper <<'SH'
 text="$(cat)"
 [[ "$text" != bad ]] || exit 1
-while [[ "$1" != -f ]]; do shift; done
-printf '%s' "$text" >"$2"
+printf '%s' "$text"
 SH
   loh_v speak amy bad
   loh_v speak amy good

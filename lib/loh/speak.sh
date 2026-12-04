@@ -5,7 +5,8 @@
 # `loh speak` queues and returns at once. Code blocks and inline code are left
 # out; links are read by their text. A player, one per workspace, works through
 # the queue in arrival order, so only one voice plays at a time: piper makes
-# each voice (`loh voices` says which), pw-play plays it. While it plays,
+# each voice (`loh voices` says which) and streams it to pw-play, which starts
+# on the first sentence while the rest is made. While it plays,
 # <workspace>/.loh/speaking holds the agent's name.
 #
 # In <workspace>/.loh/speak/: queue/<number> holds one waiting text (the name
@@ -117,9 +118,34 @@ next_item() {
   done
 }
 
+# sample_rate <model>: the rate of the voice's audio, from its .onnx.json, else
+# piper's usual one.
+sample_rate() {
+  local rate=""
+  [[ ! -f "$1.json" ]] || rate="$(jq -r '.audio.sample_rate // empty' "$1.json" 2>/dev/null)" || rate=""
+  [[ "$rate" =~ ^[0-9]+$ ]] || rate=22050
+  printf '%s\n' "$rate"
+}
+
+# play_stream <name> <text> <rate>: play the raw audio on stdin as it comes. The
+# speaking mark goes up with the first of it, so nothing is shown, and the wake
+# word is not deafened, while the voice is still loading; with no audio at all,
+# nothing is played.
+play_stream() {
+  local first="$dir/current.first"
+  head -c 1 >"$first"
+  [[ -s "$first" ]] || return 1
+  # What it says, for the wake word: a reply must not stop itself.
+  printf '%s\n' "$2" >"$dir/current.txt"
+  printf '%s\n' "$1" >"$root/.loh/speaking"
+  # After the speaking mark is up, so the office always has one of the two.
+  thinking_read "$root" "$1"
+  cat "$first" - | pw-play --raw --rate "$3" --channels 1 --format s16 - >/dev/null 2>&1
+}
+
 # play: work through the queue. Only the detached player runs this.
 play() {
-  local item name text model wav="$dir/current.wav"
+  local item name text model
   exec 8>"$dir/lock"
   flock 8
   exec 9>"$dir/worker.lock"
@@ -133,7 +159,7 @@ play() {
     if [[ -z "$item" ]]; then
       # Give up the player's lock before the queue's: a text queued from now on
       # finds no player and starts one.
-      rm -f "$wav"
+      rm -f "$dir/current.first"
       exec 9>&-
       flock -u 8
       return 0
@@ -143,17 +169,10 @@ play() {
     flock -u 8
     model="$(voice_model "$(voice_of "$root" "$name" | cut -d' ' -f2)")"
     # A voice that cannot be made or played is skipped; the queue goes on.
-    if printf '%s\n' "$text" | piper -m "$model" -f "$wav" >/dev/null 2>&1 8>&-; then
-      # What it says, for the wake word: a reply must not stop itself.
-      printf '%s\n' "$text" >"$dir/current.txt"
-      printf '%s\n' "$name" >"$root/.loh/speaking"
-      # After the speaking mark is up, so the office always has one of the two.
-      thinking_read "$root" "$name"
-      pw-play "$wav" >/dev/null 2>&1 8>&- || true
-      rm -f "$root/.loh/speaking" "$dir/current.txt"
-    else
-      thinking_read "$root" "$name"
-    fi
+    printf '%s\n' "$text" | piper -m "$model" --output-raw 2>/dev/null 8>&- |
+      play_stream "$name" "$text" "$(sample_rate "$model")" 8>&- || true
+    rm -f "$root/.loh/speaking" "$dir/current.txt"
+    thinking_read "$root" "$name" # still up when there was no audio
   done
 }
 
@@ -175,7 +194,7 @@ stop_all() {
       fi
     fi
   fi
-  rm -f "$root/.loh/speaking" "$dir/current.wav" "$dir/current.txt"
+  rm -f "$root/.loh/speaking" "$dir/current.first" "$dir/current.txt"
   # The replies that were waiting to be read never will be.
   local mark
   for mark in "$root"/.loh/thinking/*; do
@@ -212,7 +231,7 @@ text="$(printf '%s\n' "$*" | readable)"
   exit 0
 }
 
-for tool in piper pw-play flock setsid; do need "$tool"; done
+for tool in piper pw-play flock setsid jq; do need "$tool"; done
 model="$(voice_model "$(voice_of "$root" "$name" | cut -d' ' -f2)")"
 [[ -f "$model" ]] || die "voice model not found: $model"
 
