@@ -756,6 +756,26 @@ function bubble(g, x, y, label, fill, ink, k) {
 // clear of it.
 const liftOf = (p) => (p.tag?.up ? 11 : 0);
 
+const MARK_BACKS = new Map();
+
+// The shape behind a voice mark, as an element: a layer over someone's box that `draw` fills at (x, y). Its paths are
+// built once for a shape, scale and place and reused, as a render with a mark up comes with every ping, often while
+// transcribing keeps the processor busy.
+function markBack(shape, k, x, y, draw) {
+  const key = `${shape}|${k}|${x}|${y}`;
+  let g = MARK_BACKS.get(key);
+  if (!g) {
+    // A window being resized asks for scale after scale.
+    if (MARK_BACKS.size >= 32) MARK_BACKS.clear();
+    g = new Layer(k, 0, 0, 2 * BOX, 2 * BOX);
+    draw(g, x, y);
+    MARK_BACKS.set(key, g);
+  }
+  return g.el();
+}
+
+const speechBubble = (k) => (g, x, y) => bubble(g, x, y, "", PAL.chip, PAL.chip, k);
+
 /**
  * The mark over someone whose reply is being read aloud: the question bubble's shape in its place, in `chip`, with
  * three sound bars that pulse. Null while they have a question or a permission bubble, which wins. The office draws it
@@ -764,11 +784,10 @@ const liftOf = (p) => (p.tag?.up ? 11 : 0);
 export function speakingEl(p, k, world) {
   if (p.state === "blocked" && (p.kind || "other") !== "other") return null;
   const B = BOX, x = B + 7, y = B - 15 - liftOf(p, world);
-  const g = new Layer(k, 0, 0, 2 * B, 2 * B);
-  bubble(g, x, y, "", PAL.chip, PAL.chip, k);
+  const back = markBack("bubble", k, x, y, speechBubble(k));
   const bars = [2.2, 3.8, 2.6].map((h, i) => div().id(`speak-${p.id}-bar${i}`).absolute().left((x - 2.55 + i * 2) * k).top((y - 0.5 - h / 2) * k)
     .w(1.1 * k).h(h * k).rounded(0.55 * k).bg(PAL.screenInk).loop("opacity", { from: 0.45, to: 1, period: 600 + i * 150 }));
-  return div().id(`speak-${p.id}`).absolute().left(-B * k).top(-B * k).w(2 * B * k).h(2 * B * k).child(g.el()).children(bars);
+  return div().id(`speak-${p.id}`).absolute().left(-B * k).top(-B * k).w(2 * B * k).h(2 * B * k).child(back).children(bars);
 }
 
 // Hands on the keys: the layout says the person is typing (`typing`, where they are going), and they are at rest on their seat.
@@ -786,13 +805,12 @@ const swing = (k, skin, a, id, cx, cy, ax, ay, rev) => {
 
 // The marks of a spoken message (`loh wake-word`) stand where the speaking mark does, as it does: the listening mark
 // while the message is heard, a thinking bubble until the reply is read, then speakingEl.
-function wakeMark(p, k, world, id, tail, parts) {
+function wakeMark(p, k, world, id, shape, tail, parts) {
   if (p.state === "blocked" && (p.kind || "other") !== "other") return null;
   const B = BOX, x = B + 7, y = B - 15 - liftOf(p, world);
-  const g = new Layer(k, 0, 0, 2 * B, 2 * B);
-  tail(g, x, y);
+  const back = markBack(shape, k, x, y, tail);
   const box = (px, py, w, h) => div().absolute().left((x + px) * k).top((y + py) * k).w(w * k).h(h * k);
-  return div().id(`${id}-${p.id}`).absolute().left(-B * k).top(-B * k).w(2 * B * k).h(2 * B * k).child(g.el()).children(parts(box));
+  return div().id(`${id}-${p.id}`).absolute().left(-B * k).top(-B * k).w(2 * B * k).h(2 * B * k).child(back).children(parts(box));
 }
 
 /**
@@ -802,7 +820,7 @@ function wakeMark(p, k, world, id, tail, parts) {
  * panel's icons are. `mod` (a function) gives the mod's folder name under herdr's mods/.
  */
 export function listeningEl(p, k, world, mod = () => "crew-office", tint = "") {
-  return wakeMark(p, k, world, "listen", (g, x, y) => bubble(g, x, y, "", PAL.chip, PAL.chip, k), (box) => {
+  return wakeMark(p, k, world, "listen", "bubble", speechBubble(k), (box) => {
     const ear = box(-4.5, -5, 9, 9).id(`listen-${p.id}-ear`).child(svg(`mods/${mod()}/icons/ear.svg`).size_full().text_color(tint || PAL.screenInk));
     // A tinted ear is the message's result: it holds still.
     return [tint ? ear : ear.loop("opacity", { from: 0.45, to: 1, period: 700 })];
@@ -815,7 +833,7 @@ export const failedEl = (p, k, world, mod) => listeningEl(p, k, world, mod, PAL.
 
 /** The thinking bubble: a cloud with two small puffs under it in place of a pointer, and three dots that come and go. */
 export function thinkingEl(p, k, world) {
-  return wakeMark(p, k, world, "think", (g, x, y) => {
+  return wakeMark(p, k, world, "think", "cloud", (g, x, y) => {
     g.rr(x - 5.5, y - 5, 11, 8.4, 4.2, PAL.chip);
     g.circ(x - 2.6, y + 4.8, 1.3, PAL.chip);
     g.circ(x - 4.2, y + 7, 0.8, PAL.chip);
