@@ -1107,7 +1107,7 @@ console.log(none, off, saved, button, again, office.lights, globalThis.SHARED["c
   run office_js "$lights_ping"'
 const args = [];
 const hook = globalThis.EXEC_HOOK;
-globalThis.EXEC_HOOK = (c, a, o) => { if (a[0] === "office-ping") args.push(a.join(" ")); return hook(c, a, o); };
+globalThis.EXEC_HOOK = (c, a, o) => { if (a[0] === "office-ping") args.push(a.join(" ").replace(/ --renders .*/, "")); return hook(c, a, o); };
 await ping();
 find(render(), "lights").props.on_click[0]({}, cx);
 await ping();
@@ -1171,7 +1171,7 @@ console.log(a, globalThis.SHARED["crew-office.lights-seen"]);'
   run office_js "$lights_ping"'
 const args = [];
 const hook = globalThis.EXEC_HOOK;
-globalThis.EXEC_HOOK = (c, a, o) => { if (a[0] === "office-ping") args.push(a.join(" ")); return hook(c, a, o); };
+globalThis.EXEC_HOOK = (c, a, o) => { if (a[0] === "office-ping") args.push(a.join(" ").replace(/ --renders .*/, "")); return hook(c, a, o); };
 await ping();
 answer.out = "lights off 100\n"; await ping();
 await ping();
@@ -1353,6 +1353,7 @@ console.log(kitchen > 0, flipped > 0, drawn.size);'
 
 @test "a rest render that was cut off hands over no walk: the render after it draws the rest frame and the one after that hands the walk over" {
   run office_js '
+console.error = () => {}; // the office logs the render that did not finish
 const fire = () => { for (const t of timers.slice()) if (!t.cancelled && !t.done && t.at + t.ms <= clock) { t.done = true; t.fn(cx); } };
 const w = () => office.walks.get("sheba");
 render();
@@ -2937,4 +2938,39 @@ console.log(JSON.stringify(stopping), office.speaking);'
   [ "$status" -eq 0 ]
   [ "${lines[0]}" = "true true false" ]
   [ "${lines[1]}" = '"" sucre' ]
+}
+
+# The office times its own renders (#232), and each ping hands the counts to loh.
+@test "a render is timed, a slow one and one that never finished are logged, and the ping carries the counts" {
+  run office_js '
+const logged = [];
+console.error = (m) => logged.push(m);
+const pings = [];
+globalThis.EXEC_HOOK = (c, a) => { if (a[0] === "office-ping") pings.push(a[a.indexOf("--renders") + 1]); return Promise.resolve({ code: 0, stdout: "", stderr: "" }); };
+for (const t of terms()) t.cwd = "/ws/" + t.name; // a folder to ping from
+fresh();
+const since = clock;
+const draw = office.draw.bind(office);
+let takes = 7, fails = false;
+office.draw = (c) => { later(takes); if (fails) throw new Error("interrupted"); return draw(c); };
+render();                                   // 7 ms
+takes = 30; render();                       // slow
+fails = true; try { render(); } catch (_) { /* herdr stopped it */ }
+fails = false; takes = 9; render();         // finds the one before unfinished
+later(6000); render();                      // the next ping is due: it is made within this render, which is not yet counted
+const r = office.renders;
+console.log(r.n, r.slow, r.cut, r.max, pings.length >= 2, pings[pings.length - 1] === `${since} 3 1 1 30 7:1,9:1,30:1`);
+console.log(logged.join("|"));'
+  [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+  [ "$output" = $'4 1 1 30 true true\noffice render: 30 ms|office render: the one before did not finish' ] || { echo "$output"; return 1; }
+}
+
+@test "the slim bar of a full-terminal window counts no renders" {
+  run office_js '
+globalThis.PROPS = { terminalBar: true, agent: { address: "tsheba", name: "sheba" }, termId: "w1", loh: "loh" };
+const bar = new Office({}, cx); bar.init({}, cx);
+bar.render(cx);
+console.log(bar.renders === undefined);'
+  [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+  [ "$output" = "true" ]
 }

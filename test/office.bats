@@ -359,3 +359,41 @@ console.log(crew.officePane(ps, {pane:"p1"}), crew.officePane(ps, {}), crew.offi
   ! grep -q 'agent.focus' "$(mod_dir)/main.js"
   ! grep -q 'terminal.keep' "$(mod_dir)/main.js"
 }
+
+# The office's own count of its renders (#232): the load report reads it through `loh office-ping --renders`.
+@test "render counts: each render that ends is counted by its whole milliseconds, and the slow ones apart" {
+  run crew_js '
+const r = crew.newRenders(5000);
+const took = [];
+for (const ms of [8, 8, 24, 25, 61, 140]) { crew.renderBegan(r, 100); took.push(crew.renderEnded(r, 100 + ms)); }
+console.log(took.join(","), r.n, r.slow, r.cut, r.max, crew.RENDER_SLOW_MS);
+console.log(crew.rendersArg(r));'
+  [ "$status" -eq 0 ]
+  [ "$output" = $'8,8,24,25,61,140 6 3 0 140 25\n5000 6 0 3 140 8:2,24:1,25:1,61:1,100:1' ]
+}
+
+@test "render counts: a render that began and never ended is a cut-off one, found when the next begins" {
+  run crew_js '
+const r = crew.newRenders(5000);
+const cuts = [];
+cuts.push(crew.renderBegan(r, 100)); crew.renderEnded(r, 110);
+cuts.push(crew.renderBegan(r, 200));              // herdr stopped this one
+cuts.push(crew.renderBegan(r, 300)); crew.renderEnded(r, 305);
+cuts.push(crew.renderBegan(r, 400));
+console.log(cuts.join(","), crew.rendersArg(r));'
+  [ "$status" -eq 0 ]
+  [ "$output" = "false,false,true,false 5000 2 1 0 10 5:1,10:1" ]
+}
+
+@test "render counts: with none yet the line has no times" {
+  run crew_js 'console.log("[" + crew.rendersArg(crew.newRenders(7)) + "]");'
+  [ "$output" = "[7 0 0 0 0 ]" ]
+}
+
+@test "the ping carries the render counts after what the office shows" {
+  run crew_js '
+console.log(crew.pingCall({ cwd: "/w" }, "loh", true, "12", "5 1 0 0 3 3:1").args.join("|"));
+console.log(crew.pingCall({ cwd: "/w" }, "loh", undefined, "", "5 1 0 0 3 3:1").args.join("|"));
+console.log(crew.pingCall({ cwd: "/w" }, "loh", false).args.join("|"));'
+  [ "$output" = $'office-ping|--lights|on|--seen|12|--renders|5 1 0 0 3 3:1\noffice-ping|--renders|5 1 0 0 3 3:1\noffice-ping|--lights|off' ]
+}

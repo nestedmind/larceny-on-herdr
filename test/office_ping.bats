@@ -107,3 +107,26 @@ office_open_in() {
   LOH_WORKSPACE="$WS" run "$LOH" office-ping
   [ "$output" = $'lights off 123\nchime off\nvoice off' ]
 }
+
+# The office's count of its own renders (#232), kept for `loh loadtest`.
+@test "office-ping --renders keeps the office's render counts, with the time they came" {
+  before=$(date +%s)
+  LOH_WORKSPACE="$WS" run "$LOH" office-ping --lights on --seen 5 --renders "1700000000000 12 1 2 61 8:9,24:1,61:2"
+  [ "$status" -eq 0 ]
+  read -r at rest <"$WS/.loh/office-renders"
+  [ "$at" -ge "$before" ]
+  [ "$rest" = "1700000000000 12 1 2 61 8:9,24:1,61:2" ]
+  LOH_WORKSPACE="$WS" run "$LOH" office-ping --renders "1700000000000 0 0 0 0 "
+  [ "$status" -eq 0 ]
+  read -r at rest <"$WS/.loh/office-renders"
+  [ "$rest" = "1700000000000 0 0 0 0" ]
+}
+
+@test "office-ping refuses render counts that are not counts, and keeps the ones it had" {
+  echo "1 2 3 4 5 6" >"$WS/.loh/office-renders"
+  for bad in "x" "1 2 3" "1 2 3 4 5 8:1;rm" $'1 2 3 4 5 8:1\n9 9 9 9 9 9:9'; do
+    LOH_WORKSPACE="$WS" run --separate-stderr "$LOH" office-ping --renders "$bad"
+    [ "$status" -eq 2 ] || { echo "took [$bad]"; return 1; }
+  done
+  [ "$(cat "$WS/.loh/office-renders")" = "1 2 3 4 5 6" ]
+}
