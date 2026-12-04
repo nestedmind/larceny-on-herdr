@@ -410,6 +410,130 @@ start_and_prompt() {
 }
 
 # ---------------------------------------------------------------------------
+# Resource classes: who may have how much of the CPU
+# ---------------------------------------------------------------------------
+#
+# Work with a deadline (herdr-app's render, the desktop, the agents Matt types
+# to, the listener) is left where it starts. The rest is started in a systemd
+# user scope, inside one slice per class, and the kernel holds the class to
+# its rule whatever runs in it:
+#
+#   batch  loh_batch.slice  coders, the reviewer and all they start (tests,
+#                           builds, review helpers), one scope each. Capped
+#                           at LOH_BATCH_QUOTA (200%: two threads' worth), each
+#                           scope at LOH_BATCH_SCOPE_QUOTA (half the class's),
+#                           but the reviewer's at LOH_BATCH_REVIEWER_QUOTA (the
+#                           whole of it: its helpers run whole suites, and it
+#                           is one scope), and at a fifth of the usual weight
+#                           when CPUs are short.
+#   voice  loh_voice.slice  what makes and hears voices. Capped at
+#                           LOH_VOICE_QUOTA (400%), at the usual weight.
+#
+# The cap is what keeps the rest of the machine free, and it is low because a
+# laptop slows every core as more of them work: docs/load-test.md has the
+# renders measured at 400%, 300% and 200%. A scope has a cap of its own because
+# the class's is spent by whoever asks first: one suite of eight workers used
+# all of it early in each 100 ms, and a narrow test run beside it took four
+# times as long. The weight is on the
+# slice, not on its scopes, because a weight only counts against a cgroup's
+# siblings: the slices sit beside app.slice, where herdr-app is, and the
+# scopes of one class share its part evenly. `nice` cannot do this: it orders
+# only the processes of one cgroup.
+#
+# LOH_CLASSES=off starts everything where it is, as do a machine without
+# systemd-run and a session without a systemd user manager; those two say so
+# once a session.
+
+# _class_off <why>: say once a session that the classes are off.
+_class_off() {
+  local mark="${XDG_RUNTIME_DIR:-${TMPDIR:-/tmp}}/loh-classes-off"
+  [[ ! -e "$mark" ]] || return 0
+  : >"$mark" 2>/dev/null || true
+  printf 'loh: resource classes are off (%s): coders, reviewers and voices run with no CPU cap\n' "$1" >&2
+}
+
+# class_rules <class> [half|whole]: set CLASS_SLICE, CLASS_RULES (systemd
+# properties of the slice) and CLASS_SCOPE_RULES (of a scope in it) for that
+# class, or die. A batch scope has half the class's cap, or with `whole` (the
+# reviewer) all of it.
+class_rules() {
+  local quota each share="${2:-half}"
+  [[ "$share" == half || "$share" == whole ]] || die "a scope's share is half or whole, got: $share"
+  CLASS_SCOPE_RULES=()
+  case "$1" in
+    batch)
+      quota="${LOH_BATCH_QUOTA:-200%}"
+      [[ "$quota" =~ ^[1-9][0-9]*%$ ]] || die "LOH_BATCH_QUOTA must be a percentage like 200%, got: $quota"
+      if [[ "$share" == whole ]]; then
+        each="${LOH_BATCH_REVIEWER_QUOTA:-$quota}"
+        [[ "$each" =~ ^[1-9][0-9]*%$ ]] || die "LOH_BATCH_REVIEWER_QUOTA must be a percentage like 200%, got: $each"
+      else
+        each="${LOH_BATCH_SCOPE_QUOTA:-$((${quota%\%} / 2))%}"
+        [[ "$each" =~ ^[1-9][0-9]*%$ ]] || die "LOH_BATCH_SCOPE_QUOTA must be a percentage like 100%, got: $each"
+      fi
+      CLASS_RULES=(CPUWeight=20 "CPUQuota=$quota")
+      CLASS_SCOPE_RULES=("CPUQuota=$each")
+      ;;
+    voice)
+      quota="${LOH_VOICE_QUOTA:-400%}"
+      [[ "$quota" =~ ^[1-9][0-9]*%$ ]] || die "LOH_VOICE_QUOTA must be a percentage like 400%, got: $quota"
+      CLASS_RULES=("CPUQuota=$quota")
+      ;;
+    *) die "no such class: $1" ;;
+  esac
+  CLASS_SLICE="loh_$1.slice"
+}
+
+# class_why_off: print why the classes cannot be used, or nothing when they can.
+class_why_off() {
+  if [[ "${LOH_CLASSES:-on}" == off ]]; then
+    echo "LOH_CLASSES=off"
+  elif ! command -v systemd-run >/dev/null 2>&1 || ! command -v systemctl >/dev/null 2>&1; then
+    echo "systemd-run is not installed"
+  fi
+}
+
+# class_argv <class> <name> [half|whole]: set CLASS_ARGV to the words that, put
+# before a command, start it in a new scope of that class named for <name>,
+# with that share of the class's cap (class_rules); empty when
+# the classes are off, so the command then runs as it is. The class's rule is
+# set on its slice each time (it takes a few milliseconds), which is also how
+# a session with no user manager is found.
+class_argv() {
+  local class="$1" name="$2" why rule
+  CLASS_ARGV=()
+  class_rules "$class" "${3:-half}"
+  [[ "$name" =~ ^[A-Za-z0-9_.-]+$ ]] || die "a scope cannot be named: $name"
+  why="$(class_why_off)"
+  if [[ -n "$why" ]]; then
+    [[ "$why" == LOH_CLASSES=off ]] || _class_off "$why"
+    return 0
+  fi
+  if ! systemctl --user set-property --runtime "$CLASS_SLICE" "${CLASS_RULES[@]}" >/dev/null 2>&1; then
+    _class_off "systemd's user manager cannot be reached"
+    return 0
+  fi
+  rm -f "${XDG_RUNTIME_DIR:-${TMPDIR:-/tmp}}/loh-classes-off"
+  # A name of its own each time: a scope lives for as long as anything started
+  # in it does, so an earlier one of the same agent may still be there.
+  CLASS_ARGV=(systemd-run --user --scope --quiet "--slice=$CLASS_SLICE"
+    "--unit=loh-$class-$name-$(date +%s)-$$")
+  for rule in ${CLASS_SCOPE_RULES[@]+"${CLASS_SCOPE_RULES[@]}"}; do
+    CLASS_ARGV+=(-p "$rule")
+  done
+  CLASS_ARGV+=(--)
+}
+
+# in_class <class> <name> -- <command...>: run the command in that class.
+in_class() {
+  local class="$1" name="$2"
+  [[ "${3:-}" == -- ]] || die "in_class: usage: in_class <class> <name> -- <command...>"
+  shift 3
+  class_argv "$class" "$name"
+  "${CLASS_ARGV[@]}" "$@"
+}
+
+# ---------------------------------------------------------------------------
 # Crew names: larceny's docs/crew-resolution.md
 # ---------------------------------------------------------------------------
 

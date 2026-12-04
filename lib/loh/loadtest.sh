@@ -11,7 +11,8 @@
 #   - a listener of its own (`loh wake-word on` in a scratch workspace), whose
 #     microphone is loadtest/mic.py and whose crew is one agent, amy
 #   - <suites> stand-ins for test suites (default 2), each of <workers>
-#     processes that only use the CPU (default 8), until the end
+#     processes that only use the CPU (default 8), until the end. They are
+#     batch work, started as a coder is (class_argv in common.sh)
 #   - `herdr-app check` on a probe copy of the office every 2 seconds
 #     (loadtest/probe/main.js says what it times), until the end
 #   - "Amy, <a message>" into the microphone
@@ -127,11 +128,12 @@ log_time() { date -d "${1:0:19}" +%s 2>/dev/null || true; }
 report() {
   local r="$1" missed=()
   [[ -f "$r/meta" && -f "$r/before/time" && -f "$r/after/time" ]] || die "not a load test's folder: $r"
-  local suites workers talk profile began ended took
+  local suites workers talk profile batch began ended took
   suites="$(sed -n 's/^suites=//p' "$r/meta")"
   workers="$(sed -n 's/^workers=//p' "$r/meta")"
   talk="$(sed -n 's/^talk=//p' "$r/meta")"
   profile="$(sed -n 's/^profile=//p' "$r/meta")"
+  batch="$(sed -n 's/^batch=//p' "$r/meta")"
   began="$(value "$r/before/time")"
   ended="$(value "$r/after/time")"
   took="$(awk -v a="$began" -v b="$ended" 'BEGIN { printf "%.0f\n", b - a }')"
@@ -139,6 +141,11 @@ report() {
     "$(plural "$suites" suite)" "$(plural "$workers" worker)" "$talk" "$took"
   printf 'Power profile: %s. Load average: %s before, %s after\n' \
     "${profile:-unknown}" "$(value "$r/before/load")" "$(value "$r/after/load")"
+  case "$batch" in
+    "") ;; # a run from before the classes
+    off) echo "Batch work: no cap (the resource classes are off)" ;;
+    *) echo "Batch work: capped at $batch" ;;
+  esac
   if [[ -s "$r/before/mhz" && -s "$r/after/mhz" ]]; then
     printf 'CPU clock: %s MHz before the load, %s MHz at its end' "$(value "$r/before/mhz")" "$(value "$r/after/mhz")"
     [[ ! -s "$r/after/temp" ]] || printf '. Hottest sensor: %s °C at its end' "$(value "$r/after/temp")"
@@ -439,8 +446,8 @@ finish() {
 }
 
 scenario() {
-  local f pid i w
-  for f in jq flock setsid awk; do need "$f"; done
+  local f pid i w batch
+  for f in jq flock setsid timeout awk; do need "$f"; done
   python="${LOH_WAKE_PYTHON:-}"
   if [[ -z "$python" ]]; then
     f="$(command -v whisper-ctranslate2)" || die "whisper-ctranslate2 is not installed"
@@ -511,18 +518,32 @@ EOF
   in_scratch wake-word on || die "the scratch listener did not start; see $run/ws/.loh/wake/log"
   groups+=("$(cat "$run/ws/.loh/wake/worker.pid")")
 
+  # The suites are batch work, as a coder's tests are.
+  class_argv batch loadtest
+  batch=off
+  [[ ${#CLASS_ARGV[@]} -eq 0 ]] || batch="${CLASS_RULES[1]#CPUQuota=}, each scope at ${CLASS_SCOPE_RULES[0]#CPUQuota=}"
   printf '%s\n' "suites=$suites" "workers=$workers" "talk=$talk" \
-    "profile=$(powerprofilesctl get 2>/dev/null || echo unknown)" >"$run/meta"
+    "profile=$(powerprofilesctl get 2>/dev/null || echo unknown)" "batch=$batch" >"$run/meta"
   echo "loh loadtest: loading the machine for about $((talk + 35)) s" >&2
   crew_cgroup="$(cgroup_dir $$)"
   app_cgroup=""
   snapshot idle
   for ((i = 0; i < suites; i++)); do
+    # Each in a scope of its own, and with a time limit of its own: `finish`
+    # ends them, but not when this run is killed outright, and they would
+    # then load the machine until someone found them.
+    class_argv batch "loadtest-suite$i"
     # shellcheck disable=SC2016 # $1 is the inner shell's: the number of workers
-    setsid bash -c 'for ((w = 0; w < $1; w++)); do while :; do :; done & done; wait' suite "$workers" &
+    setsid ${CLASS_ARGV[@]+"${CLASS_ARGV[@]}"} timeout "$((talk + 300))" \
+      bash -c 'for ((w = 0; w < $1; w++)); do while :; do :; done & done; wait' suite "$workers" &
     groups+=("$!")
-    # Where the first suite runs is the crew's cgroup.
-    ((i > 0)) || { sleep 0.2; crew_cgroup="$(cgroup_dir "$!")"; }
+    # Where the suites run is the crew's cgroup: the batch slice, which holds
+    # their scopes, or with the classes off the cgroup they share with this.
+    if ((i == 0)); then
+      sleep 0.5
+      crew_cgroup="$(cgroup_dir "$!")"
+      [[ ${#CLASS_ARGV[@]} -eq 0 ]] || crew_cgroup="${crew_cgroup%/*}"
+    fi
   done
   pid="$(pgrep -x herdr-app 2>/dev/null | head -n 1)" || pid=""
   [[ -z "$pid" ]] || app_cgroup="$(cgroup_dir "$pid")"

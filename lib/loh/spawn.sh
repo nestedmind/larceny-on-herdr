@@ -171,9 +171,11 @@ prompt="$head_part$brief_block$filled"
 claude_args=(--agent "larceny:$coder" --permission-mode "$WS_PANE_MODE")
 [[ -z "$model" ]] || claude_args+=(--model "$model")
 
+# A coder and all it starts (tests, builds) are batch work: see class_argv.
+class_argv batch "$coder"
 start_and_prompt "$coder" "$prompt" \
   --bg --outlive-parent --name "$coder" --cwd "$worktree" \
   --label "crew=$WS_NAME" --label "role=coder" --label "task=$repo#$ticket" \
-  -- claude "${claude_args[@]}"
+  -- ${CLASS_ARGV[@]+"${CLASS_ARGV[@]}"} claude "${claude_args[@]}"
 trap - EXIT
 echo "spawned $coder on $branch in $worktree"

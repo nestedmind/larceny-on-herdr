@@ -64,6 +64,31 @@ setup() {
   grep -qxF $'run\t--bg\t--outlive-parent\t--name\tsucre\t--cwd\t'"$WT"$'\t--label\tcrew=demo\t--label\trole=coder\t--label\ttask=api#12\t--\tclaude\t--agent\tlarceny:sucre\t--permission-mode\tauto' "$FAKE_HC_LOG"
 }
 
+# The coder runs in the batch class (#233): its claude is started through systemd-run, in a scope of its own.
+@test "spawn starts the coder in a scope of the batch class" {
+  mkdir -p "$BATS_TEST_TMPDIR/sd"
+  printf '#!/usr/bin/env bash\nprintf "%%s\\n" "$*" >>"%s"\n' "$BATS_TEST_TMPDIR/systemctl.log" >"$BATS_TEST_TMPDIR/sd/systemctl"
+  printf '#!/usr/bin/env bash\nexit 0\n' >"$BATS_TEST_TMPDIR/sd/systemd-run"
+  chmod +x "$BATS_TEST_TMPDIR/sd/systemctl" "$BATS_TEST_TMPDIR/sd/systemd-run"
+  PATH="$BATS_TEST_TMPDIR/sd:$PATH"
+  export LOH_CLASSES=on XDG_RUNTIME_DIR="$BATS_TEST_TMPDIR"
+  hc_seq get.sucre "$ABSENT" "$IDLE"
+  run "$LOH" spawn sucre api 12
+  [ "$status" -eq 0 ]
+  grep -qE $'\ttask=api#12\t--\tsystemd-run\t--user\t--scope\t--quiet\t--slice=loh_batch\\.slice\t--unit=loh-batch-sucre-[0-9]+-[0-9]+\t-p\tCPUQuota=100%\t--\tclaude\t--agent\tlarceny:sucre\t--permission-mode\tauto$' "$FAKE_HC_LOG"
+  grep -qxF -- "--user set-property --runtime loh_batch.slice CPUWeight=20 CPUQuota=200%" "$BATS_TEST_TMPDIR/systemctl.log"
+}
+
+@test "spawn tells the coder to run the tests of its change, and to leave the whole suite to CI" {
+  hc_seq get.sucre "$ABSENT" "$IDLE"
+  run "$LOH" spawn sucre api 12
+  [ "$status" -eq 0 ]
+  log=$(<"$FAKE_HC_LOG")
+  [[ "$log" == *"run only the tests of what you changed"* ]]
+  [[ "$log" == *"The whole suite runs in CI on your PR"* ]]
+  [[ "$log" != *"nice "* ]]
+}
+
 @test "spawn --model appends --model to the claude argv" {
   hc_seq get.sucre "$ABSENT" "$IDLE"
   run "$LOH" spawn sucre api 12 --model sonnet

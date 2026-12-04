@@ -11,7 +11,7 @@ loh loadtest
 ```
 
 1. A listener of its own, in a scratch workspace. Its microphone is a stand-in that plays piper voices, its speakers make no sound, and its one agent, amy, is a stand-in that takes whatever is sent. No real agent hears anything, and the workspace you run it from is only read.
-2. Two stand-ins for test suites, of eight processes each, that only use the CPU. `--suites` and `--workers` change that.
+2. Two stand-ins for test suites, of eight processes each, that only use the CPU. `--suites` and `--workers` change that. They are batch work and are started as a coder is, each in a scope of the batch class (README, "Resource classes"); `LOH_CLASSES=off` starts them uncapped, which stalls a live listener for the length of the run.
 3. A probe of the office's render every 2 seconds: `herdr-app check` on a copy of the office with a crew of 11 and a chat of 40 turns open, in a scope beside herdr-app's own. It gives the milliseconds one render took in herdr's engine, or says that herdr cut the render off.
 4. "Amy, is the build green?" into the microphone.
 5. A reply, read aloud by `loh speak`.
@@ -77,3 +77,59 @@ What it shows:
 | 16 | 0.8 to 1.6 GHz | all cut off |
 
 So the render is put over its limit by slower cores more than by waiting for one: herdr-app waited for a CPU 15% of the time in the run above.
+
+## With the batch class, 4 December 2026
+
+The same laptop, later the same day, warm (78 to 79 °C), with a video call running. Each run is the whole scenario; the runs of the three caps were taken in turn, three each.
+
+| Batch cap | Probe renders cut off | Median render | 99th | Message sent after | Listener behind, at most |
+|---|---|---|---|---|---|
+| no stand-in suites at all (2 runs) | 2 of 37, 1 of 37 | 19, 18 ms | 37, 53 ms | 1.08, 1.18 s | 6.5, 6.6 s |
+| 200% | 1, 2, 4 of 38 | 21, 21, 24 ms | 51, 40, 47 ms | 1.44, 1.39, 1.46 s | 11.1, 11.5, 11.1 s |
+| 300% | 3, 1, 3 of 38 | 23, 24, 24 ms | 44, 43, 44 ms | 1.92, 1.60, 1.50 s | 12.5, 11.9, 16.4 s |
+| 400% | 5, 1, 1 of 38 | 31, 30, 27 ms | 43, 52, 50 ms | 1.66, 1.74, 1.76 s | 16.7, 11.7, 11.7 s |
+| no cap (1 run) | 30 of 32 | 48 ms | 50 ms | never | 106.6 s |
+
+- Any of these caps ends the collapse. Between them the cut-offs do not differ beyond the spread of the runs, and none reaches zero, because the scenario with no suites at all does not either: what is left comes from the listener and the voice, and from the rest of the machine.
+- The median render and the time to send the message rise with the cap. Only 200% sent the message within 1.5 s in every run, which is why it is the default.
+
+What a cap costs a coder, timed on a real targeted run of another project (56 backend tests that use under two cores):
+
+| | Wall time |
+|---|---|
+| alone, no cap (3 runs) | 39, 32, 32 s |
+| alone, 200% (3 runs) | 38, 44, 38 s |
+| beside a suite of 8 workers, class at 200% | 203 s |
+| beside it, class at 300% | 157 s |
+| beside it, class at 300% and each scope at 150% | 49 s |
+
+Alone, the cap costs nothing. Beside a wide suite the narrow run was stopped with it each time the suite had spent the class's allowance, which is why each scope has a cap of half the class's.
+
+A run with the defaults, the class at 200% and each scope at 100%:
+
+```
+Load test: 2 suites of 8 workers, 60 s of background talk, 89 s in all
+Power profile: balanced. Load average: 8.71 before, 5.38 after
+Batch work: capped at 200%, each scope at 100%
+CPU clock: 2459 MHz before the load, 1424 MHz at its end. Hottest sensor: 79 °C at its end
+
+Office render (probe, 36 runs): median 23 ms, 99th 52 ms, longest 52 ms, cut off 1
+  target: none cut off, 99th under 50 ms: MISSED
+Office render (open office, 69 renders): median 63 ms, 99th 88 ms, longest 88 ms, 69 slow, cut off 25
+  target: none cut off, 99th under 50 ms: MISSED
+Spoken message: sent 1.31 s after the end of speech
+  target: within 1.5 s: met
+Listener: at most 9.30 s behind, at most 9.80 s on one frame
+  target: under 1 s behind, no more than 10 s on one frame: MISSED
+Closing word: the conversation closed 6 s after it
+Other speech sent: 1 message
+CPU pressure: 74.2% of the time on the machine, 74.5% for the crew, 0.8% for herdr-app
+  target: herdr-app under 5%: met
+Memory pressure: 0.0% of the time on the machine, 0.0% for the crew, 0.0% for herdr-app
+  target: under 1% on the machine: met
+Memory: 13.9 GiB available, 2.9 of 8.0 GiB of swap used, 122 pages swapped in
+
+Targets missed: office render (probe), office render (open office), listener
+```
+
+The listener still falls behind, and the open office's own renders are slow with or without batch work (#239): neither is the batch class's to fix.

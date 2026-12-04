@@ -239,6 +239,38 @@ PY
   ! pgrep -f "$R.kept" >/dev/null
 }
 
+# The suites are batch work, as a coder's tests are (#233): each is started in a
+# scope of the batch class, and ends by itself if the run is killed outright.
+@test "the scenario starts each suite in the batch class, with a time limit of its own" {
+  scenario_audio
+  printf '#!/usr/bin/env bash\nexit 0\n' >"$BIN/systemctl"
+  cat >"$BIN/systemd-run" <<SH
+#!/usr/bin/env bash
+printf '%s\\n' "\$*" >>"$D/systemd-run.log"
+while [[ \$# -gt 0 && "\$1" != -- ]]; do shift; done
+shift
+exec "\$@"
+SH
+  chmod +x "$BIN/systemctl" "$BIN/systemd-run"
+  for t in timeout date; do [ -e "$BIN/$t" ] || ln -s "$(type -P "$t")" "$BIN/$t"; done
+  LOH_CLASSES=on XDG_RUNTIME_DIR="$BATS_TEST_TMPDIR" LOH_BATCH_QUOTA=250% LOH_WORKSPACE="$WS" \
+    run --separate-stderr env PATH="$BIN" "$LOH" loadtest --suites 2 --workers 1 --talk 4
+  [[ "$output" == *"Batch work: capped at 250%, each scope at 125%"* ]] || { echo "$output"; echo "$stderr"; return 1; }
+  grep -qE -- '^--user --scope --quiet --slice=loh_batch\.slice --unit=loh-batch-loadtest-suite0-[0-9]+-[0-9]+ -p CPUQuota=125% -- timeout 304 bash -c ' "$D/systemd-run.log"
+  grep -qE -- '--unit=loh-batch-loadtest-suite1-[0-9]+-[0-9]+ -p CPUQuota=125% -- timeout 304 bash -c ' "$D/systemd-run.log"
+}
+
+@test "the report says whether batch work was capped" {
+  report
+  [[ "$output" != *"Batch work"* ]]
+  echo "batch=200%, each scope at 100%" >>"$R/meta"
+  report
+  [[ "$output" == *$'\nBatch work: capped at 200%, each scope at 100%\n'* ]] || { echo "$output"; return 1; }
+  sed -i 's/^batch=.*/batch=off/' "$R/meta"
+  report
+  [[ "$output" == *$'\nBatch work: no cap (the resource classes are off)\n'* ]]
+}
+
 @test "the scenario's own folder is removed unless it is kept" {
   scenario_audio
   mkdir "$BATS_TEST_TMPDIR/tmp"
