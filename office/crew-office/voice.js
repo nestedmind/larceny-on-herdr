@@ -153,18 +153,18 @@ export function outcomeHold(marks, state, now) {
 }
 
 /**
- * The one mark over `name`: "listening", else "sent" or "failed" (the ear's tint, `held` from outcomeHold), else
- * "listening" while a conversation with them is open, else "speaking", else "thinking", else "". `speaking` is who is
- * being read.
+ * The one mark over `name`: "listening" while a message is heard, else "sent" or "failed" (the ear's tint, `held` from
+ * outcomeHold), else "speaking", else "thinking", else "listening" while a conversation with them is open and waits for
+ * Matt, else "". `speaking` is who is being read.
  */
 export function markOf(name, marks, speaking, held = null) {
   const who = String(name || "").toLowerCase();
   if (!who) return "";
   if (marks.listening === who) return "listening";
   if (held && held.name === who) return held.kind;
-  if (marks.conversation === who) return "listening";
   if (String(speaking || "").toLowerCase() === who) return "speaking";
-  return marks.thinking.includes(who) ? "thinking" : "";
+  if (marks.thinking.includes(who)) return "thinking";
+  return marks.conversation === who ? "listening" : "";
 }
 
 // ---------- Listening: the wake word ----------
