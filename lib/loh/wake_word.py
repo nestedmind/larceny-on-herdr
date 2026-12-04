@@ -92,9 +92,13 @@ NOT_NAMES = {"sure", "shea", "scare", "score", "sucks", "shaba", "she"}
 
 CANCEL = {"cancel", "cancel that", "cancel it"}
 STOP = {("stop",), ("stop", "stop")}
-END = {"thanks", "thank you", "thats all", "bye"}  # they close a conversation
-# um, uh, er, hmm, mm, ah, oh and huh, however long they are drawn out
-FILLER = re.compile(r"u+m+|u+h+|e+r+|h+m+|m+|a+h+|o+h+|h+u+h+")
+# A message of nothing but these, once "ok", filler and the partner's name are
+# taken out, closes a conversation.
+END = ("thanks", "thank you", "thats all", "that would be all", "thatll be all", "bye", "goodbye", "good bye")
+ENDS = re.compile(r"(?:(?:%s)(?: |$))+" % "|".join(END))
+OK = {"ok", "okay"}
+# um, uh, er, hmm, mm, ah, oh, huh, mhm and uh-huh, however long they are drawn out
+FILLER = re.compile(r"u+m+|u+h+|e+r+|h+m+|m+|a+h+|o+h+|h+u+h+|m+h+m+|u+h+u+h+")
 
 
 def plain(word):
@@ -179,9 +183,22 @@ def phrase(text):
     return " ".join(w for w in (plain(w) for w in text.split()) if w)
 
 
-def is_end(message):
-    """An end phrase, said as the whole message."""
-    return phrase(message) in END
+def is_end(message, partner, names):
+    """One or more end phrases and nothing else but "ok", filler and the name of
+    partner, the agent the conversation is with. names is as for name_at."""
+    words = re.split(r"[\s\-–—]+", message.strip())
+    own = {partner: names.get(partner, [])}
+    left, i = [], 0
+    while i < len(words):
+        found = name_at(words, i, own)
+        if found:
+            i += found[1]
+            continue
+        word = plain(words[i])
+        if word and word not in OK and not FILLER.fullmatch(word):
+            left.append(word)
+        i += 1
+    return bool(ENDS.fullmatch(" ".join(left)))
 
 
 def is_snippet(message):
@@ -684,7 +701,7 @@ class Listener:
         elif not (s.talk and s.talk == self.talk.partner()):
             s.forget()
             return
-        elif not (ended or is_snippet(text) or only_stop(text) or is_end(text) or is_cancel(text)):
+        elif not (ended or is_snippet(text) or only_stop(text) or is_end(text, s.talk, names) or is_cancel(text)):
             self.hail(s, s.talk)  # no name needed: a message is on its way
         if ended:
             self.finish(s, text)
@@ -743,7 +760,7 @@ class Listener:
             return
         else:
             name, message, follow = partner, text, True
-        if partner and (follow or name == partner) and is_end(message):
+        if partner and (follow or name == partner) and is_end(message, partner, self.crew.names()):
             self.crew.listening("")
             self.talk.close()
         elif follow and (is_snippet(message) or only_stop(message)) and not is_cancel(message):
