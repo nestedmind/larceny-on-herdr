@@ -294,7 +294,8 @@ panel.pending = [{ text: "mine" }];
 draw();
 console.log(JSON.stringify(globalThis.SCROLLS));'
   [ "$status" -eq 0 ]
-  [ "$output" = "[40,40,41]" ]
+  # The 16 newest rows are drawn, under the "Show earlier" row.
+  [ "$output" = "[17,17,17]" ]
 }
 
 @test "scroll: a sent message is drawn at once, before loh has delivered it" {
@@ -1801,4 +1802,50 @@ console.log([
 ].join(" "));'
   [ "$status" -eq 0 ]
   [ "$output" = "listening thinking speaking speaking listening sent listening -" ]
+}
+
+# The whole log was drawn on every redraw of the office, and 40 turns took most of herdr's deadline for it (#229).
+
+# long_log: JS for a theme `th`, `draw()` and a log of 40 turns, "t0" to "t39", each its own row.
+long_log='
+const th = { foreground: "#fff", muted: "#999", border: "#333", canvas: "#000", chrome: "#111", raised: "#222", surface: "#111", accent: "#06f", hover: "#222", blocked: "#f90", working: "#0f0", done: "#09f", idle: "#888" };
+const turn = (i) => ({ role: i % 2 ? "assistant" : "user", text: "t" + i, ts: new Date(Date.UTC(2026, 10, 15, 10, i)).toISOString() });
+const draw = () => { globalThis.ON = {}; globalThis.VIEWS = []; click((cx) => panel.render(th, {}, cx)); return globalThis.VIEWS.map((v) => v[1]); };
+panel.turns = Array.from({ length: 40 }, (_, i) => turn(i));'
+
+@test "a long log draws its newest 16 turns, and 'Show earlier' draws 16 more each press until all are there" {
+  run panel_js "$long_log"'
+let seen = draw();
+console.log(seen.length, seen[0], seen.at(-1), !!globalThis.ON["panel-earlier:on_click"]);
+const scrolls = globalThis.SCROLLS.length;
+click((cx) => globalThis.ON["panel-earlier:on_click"]({}, cx));
+seen = draw();
+console.log(seen.length, seen[0], globalThis.SCROLLS.length - scrolls);
+click((cx) => globalThis.ON["panel-earlier:on_click"]({}, cx));
+seen = draw();
+console.log(seen.length, seen[0], !!globalThis.ON["panel-earlier:on_click"]);'
+  [ "$status" -eq 0 ]
+  [ "${lines[0]}" = "16 t24 t39 true" ]
+  [ "${lines[1]}" = "32 t8 0" ] # and the log does not jump back to its end
+  [ "${lines[2]}" = "40 t0 false" ]
+}
+
+@test "another agent's chat, and a return to this one, start at the newest 16 again" {
+  run panel_js "$long_log"'
+panel.loaded = true;
+draw();
+click((cx) => globalThis.ON["panel-earlier:on_click"]({}, cx));
+click((cx) => panel.select({ address: "t2", name: "Amy", rawName: "amy", status: "idle", cwd: "/ws" }, cx));
+click((cx) => panel.select(agent, cx));
+console.log(draw().length);'
+  [ "$status" -eq 0 ]
+  [ "$output" = "16" ]
+}
+
+@test "a log of 16 turns or fewer has no 'Show earlier'" {
+  run panel_js "$long_log"'
+panel.turns = panel.turns.slice(-16);
+console.log(draw().length, !!globalThis.ON["panel-earlier:on_click"]);'
+  [ "$status" -eq 0 ]
+  [ "$output" = "16 false" ]
 }
