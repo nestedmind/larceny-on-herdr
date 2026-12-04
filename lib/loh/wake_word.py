@@ -4,7 +4,8 @@ It reads the microphone (pw-record, raw 16 kHz mono, through a pipe), lets a
 voice detector find speech, and transcribes the first two seconds of it. Only
 speech that starts with a crew name is kept: it gets a chime, is recorded until
 a pause, transcribed whole and sent to that agent. The audio is only ever in
-memory, and nothing said is written to the log.
+memory, and nothing said is written to the log; each message sent gets a line
+of when its stages were done.
 
 A message sent opens a conversation with that agent (see Conversation): until it
 closes, speech without a name is kept too, and goes to that agent.
@@ -17,7 +18,8 @@ The detector and the transcriber come from the engine, a Python file with a
 class Engine (wake_engine.py; LOH_WAKE_ENGINE names another one, used by
 tests):
   speech_prob(frame) -> 0..1, for one FRAME of 16-bit samples, in order
-  transcribe(pcm, hotwords, final) -> text
+  transcribe(pcm, hotwords, final) -> text; final is for a message's last
+    words, else it is a quick look for a name or a stop
 """
 
 import array
@@ -50,12 +52,13 @@ END_PAUSE = frames(3.0)  # a pause this long ends the message, unless Matt set a
 PAUSE_MIN, PAUSE_MAX = 1, 6  # seconds Matt may set it to (`loh wake-word pause`)
 MAX_SPEECH = frames(60)
 FOLLOW_UP = frames(6)  # after the name alone, how long the message may take
-TAIL = frames(0.8)  # after a voice ends, its echo is still not Matt
+TAIL = frames(0.3)  # after a voice ends, its echo is still not Matt
 CHIME = frames(0.8)  # the chime is heard for 0.4 s, from a moment after it is asked for
 QUIET = frames(0.3)  # a pause this long means Matt is not mid-word
 ECHO_PAUSE = frames(0.6)
-ECHO_MAX = frames(4)  # a long voice is looked at in pieces of this length,
-ECHO_KEEP = frames(2)  # each starting with the end of the one before
+ECHO_MAX = frames(1)  # a long voice is looked at in pieces of this length,
+ECHO_KEEP = frames(0.5)  # each starting with the end of the one before
+ECHO_LONG = frames(4)  # and longer, up to this, while a check takes longer
 WINDOW = 30  # seconds of quiet that close a conversation, unless Matt set another
 WINDOW_MAX = 120  # the longest he may set (`loh wake-word conversation`); 0 is off
 THINKING_MAX = 900  # seconds a thinking mark counts, as thinking_names (common.sh)
@@ -86,6 +89,8 @@ NOT_NAMES = {"sure", "shea", "scare", "score", "sucks", "shaba", "she"}
 CANCEL = {"cancel", "cancel that", "cancel it"}
 STOP = {("stop",), ("stop", "stop")}
 END = {"thanks", "thank you", "thats all", "bye"}  # they close a conversation
+# um, uh, er, hmm, mm, ah, oh and huh, however long they are drawn out
+FILLER = re.compile(r"u+m+|u+h+|e+r+|h+m+|m+|a+h+|o+h+|h+u+h+")
 
 
 def plain(word):
@@ -176,8 +181,8 @@ def is_end(message):
 
 
 def is_snippet(message):
-    """Fewer than two words: more likely a noise than something said to anyone."""
-    return sum(1 for w in message.split() if re.search(r"\w", w)) < 2
+    """No word but filler, or none at all: a noise, not something said to anyone."""
+    return all(FILLER.fullmatch(w) for w in re.findall(r"\w+", message.lower()))
 
 
 def only_stop(message):
@@ -457,8 +462,12 @@ def log(text):
 class Speech:
     """One stretch of speech, from its first sound to the pause after it."""
 
-    def __init__(self, before, end_pause=END_PAUSE):
+    def __init__(self, before, end_pause=END_PAUSE, at=0.0):
         self.end_pause = end_pause  # the pause that ends this one
+        # For the log's line of times: when it started and was last heard, as
+        # the microphone gave it, and when it got its chime and its words.
+        self.started = self.heard = at
+        self.chimed = self.written = None
         self.audio = [f for f, _, _ in before]
         self.echo = any(g for _, g, _ in before)
         self.texts = {t for _, _, t in before if t}  # what was being read
@@ -532,9 +541,11 @@ class Listener:
         self.captured = captured  # how many frames the microphone has given
         self.before = collections.deque(maxlen=PRE_ROLL)
         self.speech = None
-        self.waiting = None  # [name, frames left] after the name alone
+        # [name, frames left, started, chimed] after the name alone
+        self.waiting = None
         self.talk = Conversation(crew)
         self.tail = 0
+        self.check_took = 0.0  # seconds the last look into a voice took
         self.chime = None  # (first, end) of the frames the chime sounds in
         self.deaf = False
 
@@ -563,10 +574,11 @@ class Listener:
             self.deaf = self.speech is None or self.speech.pause >= QUIET
         return bytes(len(frame)) if self.deaf else frame
 
-    def feed(self, frame, voice_on, text="", index=0, speaker=""):
+    def feed(self, frame, voice_on, text="", index=0, speaker="", at=None):
         """Take one frame, the index'th from the microphone. voice_on says a
         voice was playing as it arrived (or `loh listen` recording), text what it
-        was reading and speaker whose it was."""
+        was reading and speaker whose it was, and at when it arrived."""
+        at = time.monotonic() if at is None else at
         frame = self.hush_chime(index, frame)
         if voice_on:
             self.tail = TAIL
@@ -579,7 +591,7 @@ class Listener:
         s = self.speech
         if s is None:
             if score >= SPEECH_ON:
-                s = self.speech = Speech(self.before, self.end_pause())
+                s = self.speech = Speech(self.before, self.end_pause(), at)
                 s.talk = None if guarded else self.talk.partner()
                 self.before.clear()
             else:
@@ -591,6 +603,8 @@ class Listener:
                 return
         s.length += 1
         s.pause = 0 if score >= SPEECH_OFF else s.pause + 1
+        if not s.pause:
+            s.heard = at
         if guarded and not s.echo:
             s.echo = True
             s.drop = False
@@ -635,13 +649,29 @@ class Listener:
     def hail(self, s, name):
         """Show and sound that this is being listened to, for that agent."""
         self.crew.listening(name)
+        s.chimed = time.monotonic()
         first = self.captured()
         self.crew.chime()
         self.chime, self.deaf = (first, first + CHIME), None
         s.name = name
 
     def transcribe(self, s, final):
-        return self.engine.transcribe(s.pcm(), self.crew.hotwords(), final).strip()
+        text = self.engine.transcribe(s.pcm(), self.crew.hotwords(), final).strip()
+        s.written = time.monotonic()
+        return text
+
+    @staticmethod
+    def log_times(s, sent):
+        """One line of when each stage of a message was done, in ms from the
+        start of its speech. Never what was said."""
+
+        def ms(t):
+            return "-" if t is None else "%d" % round((t - s.started) * 1000)
+
+        log(
+            "timing ms: speech start 0, chime %s, speech end %s, transcribed %s, %s %s"
+            % (ms(s.chimed), ms(s.heard), ms(s.written), "sent" if sent else "not sent", ms(time.monotonic()))
+        )
 
     def finish(self, s, text):
         """The whole of a message is in: act on it."""
@@ -652,7 +682,8 @@ class Listener:
             if not re.search(r"\w", text):
                 return  # a cough or a knock: the wait goes on
             # What follows the name needs no name; with one, it goes there.
-            name = self.waiting[0]
+            # The message began with the name: its times start there.
+            name, _, s.started, s.chimed = self.waiting
             self.waiting = None
             if found and found[1]:
                 name, message = found
@@ -682,12 +713,14 @@ class Listener:
             self.crew.listening("")
             log("cancelled")
         elif not re.search(r"\w", message):
-            self.waiting = [name, FOLLOW_UP]
+            self.waiting = [name, FOLLOW_UP, s.started, s.chimed]
             self.crew.listening(name)  # the wait starts: the mark's clock too
         else:
             if follow and not s.name:
                 self.hail(s, name)
-            if self.crew.deliver(name, message):
+            sent = self.crew.deliver(name, message)
+            self.log_times(s, sent)
+            if sent:
                 self.talk.open(name)
             else:
                 # Matt must not go on talking to somebody he did not mean.
@@ -708,9 +741,15 @@ class Listener:
             self.waiting, s.name = None, None
             self.crew.missed(name)
         ended = s.pause >= ECHO_PAUSE
-        if not s.drop and (ended or len(s.audio) >= ECHO_MAX):
+        # A piece holds at least as much new audio as the last check took, or a
+        # long voice would leave the listener further behind with every one.
+        new = max(ECHO_MAX - ECHO_KEEP, frames(self.check_took))
+        if not s.drop and (ended or len(s.audio) >= min(ECHO_KEEP + new, ECHO_LONG)):
             names = self.crew.names()
-            if self.interrupts(s, self.transcribe(s, False), names):
+            asked = time.monotonic()
+            heard = self.transcribe(s, False)
+            self.check_took = time.monotonic() - asked
+            if self.interrupts(s, heard, names):
                 self.crew.stop_voice()
                 # Matt may go on at once, to whoever he cut off.
                 if s.speaker in names:
@@ -860,8 +899,9 @@ def main():
             if len(frame) < FRAME:
                 heard.put(None)
                 return
+            at = time.monotonic()
             playing, name = voices(root)
-            heard.put((frame, playing, reading(root) if playing else "", captured[0], name))
+            heard.put((frame, playing, reading(root) if playing else "", captured[0], name, at))
             captured[0] += 1
 
     threading.Thread(target=drain, daemon=True).start()

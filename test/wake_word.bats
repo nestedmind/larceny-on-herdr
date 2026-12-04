@@ -351,6 +351,142 @@ ignored() {
   [ "$(sent)" = 'say|--queue|amy|🎙 Hello.|from=' ]
 }
 
+@test "Matt is heard again within a second of a voice's end" {
+  heard "Amy, hello."
+  plan "speaking scofield" "quiet 1" "hush" "quiet 0.9" "say 1 1.5" "quiet 2"
+  listen_through
+  [ "$(sent)" = 'say|--queue|amy|🎙 Hello.|from=' ]
+}
+
+@test "while a voice plays, what is heard is checked in pieces of 1 s or less" {
+  heard "blah"
+  plan "speaking scofield" "say 1 5" "quiet 1" "hush"
+  listen_through
+  [ "$(wc -l <"$D/transcribe.log")" -ge 8 ]
+  awk -F'|' '$1 > 1.05 { exit 1 }' "$D/transcribe.log"
+}
+
+@test "when a check takes longer than a piece, the next pieces grow with it, to 4 s at most, so the listener keeps up" {
+  echo 1.5 >"$D/slow"
+  heard "blah"
+  plan "speaking scofield" "say 1 8" "quiet 1" "hush"
+  listen_through
+  awk -F'|' '$1 > 4.05 { exit 1 } $1 > 1.9 { long = 1 } END { exit !long }' "$D/transcribe.log"
+  # No audio is skipped: the pieces cover all 8 s.
+  awk -F'|' '{ s += $1 } END { exit !(s >= 8) }' "$D/transcribe.log"
+}
+
+# ---- the times in the log ----
+
+timing='timing ms: speech start 0, chime ([0-9]+), speech end ([0-9]+), transcribed ([0-9]+), sent ([0-9]+)$'
+
+@test "each message sent has one line of stage times in the log, in ms, with none of its words" {
+  echo 0.2 >"$D/slow"
+  utterance "Amy, the zebra is loose."
+  [ "$(grep -c 'timing ms' <<<"$output")" -eq 1 ]
+  [[ "$(grep 'timing ms' <<<"$output")" =~ $timing ]]
+  local chime="${BASH_REMATCH[1]}" end="${BASH_REMATCH[2]}" written="${BASH_REMATCH[3]}" sent="${BASH_REMATCH[4]}"
+  ((written >= end && written >= 200 && sent >= written && sent >= chime))
+  [[ "${output,,}" != *zebra* && "${output,,}" != *loose* ]]
+}
+
+@test "after the name alone, the message's line of times starts with the name" {
+  echo 0.2 >"$D/slow"
+  heard "Scofield." "Is the build green?"
+  plan "say 1 1" "quiet 1.5" "wait chime" "quiet 1" "say 2 1.5" "quiet 2"
+  listen_through
+  [ "$(grep -c 'timing ms' <<<"$output")" -eq 1 ]
+  [[ "$(grep 'timing ms' <<<"$output")" =~ $timing ]]
+  # The chime came before the message was over.
+  ((BASH_REMATCH[1] < BASH_REMATCH[2]))
+  [[ "${output,,}" != *green* ]]
+}
+
+@test "a message that could not be sent has its times too, and says so; speech that is not sent has none" {
+  : >"$D/say-fails"
+  utterance "Amy, hello."
+  grep -Eq 'timing ms: speech start 0, .*, not sent [0-9]+$' <<<"$output"
+  utterance "Nobody in particular."
+  [[ "$output" != *"timing ms"* ]]
+}
+
+# ---- the engine's models ----
+
+# engine_run [<models that are not downloaded>]: the real wake_engine.py over
+# stand-ins for numpy and faster-whisper, which write what they are asked into
+# $D/engine.log: a check (not final) and then a final transcript.
+engine_run() {
+  local s="$BATS_TEST_TMPDIR/stubs"
+  mkdir -p "$s/faster_whisper"
+  cat >"$s/numpy.py" <<'PY'
+float32 = int16 = None
+
+
+class A:
+    def astype(self, kind):
+        return self
+
+    def __truediv__(self, other):
+        return self
+
+
+def frombuffer(*a, **k):
+    return A()
+
+
+def zeros(*a, **k):
+    return A()
+PY
+  cat >"$s/faster_whisper/__init__.py" <<'PY'
+import os
+
+
+def note(*words):
+    with open(os.environ["D"] + "/engine.log", "a") as f:
+        f.write("|".join(str(w) for w in words) + "\n")
+
+
+class WhisperModel:
+    def __init__(self, name, device, compute_type, cpu_threads, local_files_only):
+        if name in os.environ.get("MISSING", "").split():
+            raise FileNotFoundError(name + " is not downloaded")
+        self.name = name
+        note("load", name, device, compute_type, cpu_threads, local_files_only)
+
+    def transcribe(self, audio, **how):
+        note("run", self.name, how["beam_size"], how.get("temperature", "fallback"))
+        return [], None
+PY
+  cat >"$s/faster_whisper/vad.py" <<'PY'
+class get_vad_model:
+    session = None
+PY
+  : >"$D/engine.log"
+  MISSING="${1:-}" PYTHONPATH="$s" PYTHONDONTWRITEBYTECODE=1 python3 - "$REPO_ROOT/lib/loh/wake_engine.py" <<'PY'
+import importlib.util, sys
+
+spec = importlib.util.spec_from_file_location("wake_engine", sys.argv[1])
+module = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(module)
+engine = module.Engine()
+engine.transcribe(b"", "Amy", False)
+engine.transcribe(b"", "Amy", True)
+PY
+}
+
+@test "the engine checks for names and stops with base.en and writes the final text with small.en, on 4 threads, from this machine only" {
+  engine_run
+  diff <(sort "$D/engine.log") <(printf '%s\n' 'load|base.en|cpu|int8|4|True' 'load|small.en|cpu|int8|4|True' \
+    'run|base.en|1|0.0' 'run|small.en|5|fallback' | sort)
+}
+
+@test "without base.en downloaded, the engine does its checks with small.en and says so" {
+  run engine_run base.en
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"base.en"*"small.en"* ]]
+  diff "$D/engine.log" <(printf '%s\n' 'load|small.en|cpu|int8|4|True' 'run|small.en|1|0.0' 'run|small.en|5|fallback')
+}
+
 @test "name, stop works while the voice plays, even in the middle of what is heard" {
   heard "the tests all pass and" "Scofield, stop."
   plan "speaking scofield" "say 1 2" "say 2 1" "quiet 2" "hush"
@@ -589,6 +725,16 @@ setting() { loh_v wake-word status | head -n 1; }
   [ "$status" -eq 0 ]
   [ "${lines[0]}" = off ]
   [ ! -e "$D/record.log" ]
+}
+
+@test "the listener runs at low priority, so the office's render comes first" {
+  plan hold
+  loh_v wake-word on
+  listening
+  local mine theirs
+  mine="$(ps -o ni= -p "$BASHPID")"
+  theirs="$(ps -o ni= -p "$(cat "$WS/.loh/wake/worker.pid")")"
+  ((theirs == (mine + 10 > 19 ? 19 : mine + 10)))
 }
 
 @test "on starts one listener that outlives the command; off ends it and the microphone" {
