@@ -1,0 +1,189 @@
+#!/usr/bin/env bats
+# The listener's worker, deadlines, heartbeat and backlog (#235). Transcribing
+# is done by a worker process the listener can kill, so one call that never
+# returns costs a message and not the listener.
+
+bats_require_minimum_version 1.5.0
+load test_helper
+load voice_helper
+load wake_word_helper
+
+setup() {
+  wake_setup
+  export LOH_WAKE_QUICK_DEADLINE=0.5 LOH_WAKE_FINAL_DEADLINE=0.5
+}
+teardown() { wake_teardown; }
+
+# After listen_through the log is $output; a listener started with `on` writes it here.
+wake_log() { cat "$WS/.loh/wake/log"; }
+sent_count() { [ "$(sent | wc -l)" -eq "$1" ]; }
+
+@test "a quick look that never returns is abandoned at its deadline, and the next message is heard and sent" {
+  : >"$D/hang"
+  heard "Amy, the first one is long." "Amy, the second."
+  plan "say 1 3" "quiet 3.5" "say 2 1.5" "quiet 3.5"
+  listen_through
+  [[ "$output" =~ transcription\ abandoned\ after\ 0\.[5-9]\ s\ \(2\.[0-9]\ s\ of\ audio\) ]] || { echo "$output"; return 1; }
+  # The first was never known to be for anyone: nothing is said of it.
+  [ "$(sent)" = 'say|--queue|amy|🎙 The second.|from=' ]
+  [[ "$(calls)" != *"didn't catch"* ]]
+}
+
+@test "a message whose words never come back is not caught, and Matt is told" {
+  # Its words are tried twice, written ahead and at its end: both are abandoned.
+  echo 60 >"$D/slow-final"
+  heard "Amy, tell me about the first one."
+  plan "say 1 3" "quiet 3.5"
+  listen_through
+  [ "$(grep -c ' transcription abandoned after ' <<<"$output")" -eq 2 ] || { echo "$output"; return 1; }
+  grep -q ' did not catch the message for amy$' <<<"$output"
+  grep -qx "speak|loh|didn't catch that" "$D/calls.log"
+  [ -z "$(sent)" ]
+}
+
+@test "words written ahead that are abandoned are asked for again when the message ends" {
+  : >"$D/hang-final"
+  heard "Amy, tell me about the first one."
+  plan "say 1 3" "quiet 3.5"
+  listen_through
+  [ "$(grep -c ' transcription abandoned after ' <<<"$output")" -eq 1 ]
+  [ "$(sent)" = 'say|--queue|amy|🎙 Tell me about the first one.|from=' ]
+}
+
+@test "the listener goes on listening after an abandoned transcription, with a new worker" {
+  : >"$D/hang"
+  heard "blah blah blah"
+  plan "say 1 3" "quiet 3.5" hold
+  loh_v wake-word on
+  wait_for 10 grep -q ' transcription abandoned after ' "$WS/.loh/wake/log"
+  wait_for 5 test "$(pgrep -fc "$PLUGIN_TREE/lib/loh/wake_worker.py")" -eq 1
+  [ "$(loh_v wake-word status | head -n 1)" = on ]
+}
+
+@test "a worker that dies is replaced, and the listener goes on" {
+  : >"$D/hang"
+  export LOH_WAKE_QUICK_DEADLINE=30
+  heard "blah blah blah" "Amy, two."
+  plan "say 1 3" "quiet 3.5" "say 2 1.5" "quiet 3.5" hold
+  loh_v wake-word on
+  wait_for 10 test ! -e "$D/hang" # the worker has the quick look, and is held
+  kill -KILL "$(pgrep -f "$PLUGIN_TREE/lib/loh/wake_worker.py")"
+  wait_for 10 grep -q ' the transcriber stopped; starting another$' "$WS/.loh/wake/log"
+  wait_for 10 sent_count 1
+  [ "$(sent)" = 'say|--queue|amy|🎙 Two.|from=' ]
+}
+
+@test "an engine that fails in the worker ends the listener with no-engine" {
+  heard "Amy, one."
+  plan "say 1 3" "quiet 3.5" hold
+  cat >>"$D/engine.py" <<'PY'
+
+
+def broken(self, pcm, hotwords="", final=False):
+    raise RuntimeError("the model's inputs changed")
+
+
+Engine.transcribe = broken
+PY
+  mkdir -p "$WS/.loh/wake"
+  run --separate-stderr env PATH="$BIN" LOH_WAKE_WORKER=1 "$LOH" wake-word
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"no-engine: "*"inputs changed"* ]] || { echo "$output"; return 1; }
+  [ "$(cat "$WS/.loh/wake/why")" = no-engine ]
+  ! pgrep -f "$PLUGIN_TREE/lib/loh/wake_worker.py" >/dev/null
+}
+
+@test "what the engine prints goes to the log, not into the worker's pipe" {
+  cat >>"$D/engine.py" <<'PY'
+print("base.en did not load, so small.en does the quick checks too", flush=True)
+PY
+  utterance "Amy, is it merged?"
+  [ "$(sent)" = 'say|--queue|amy|🎙 Is it merged?|from=' ]
+  grep -q 'base.en did not load' <<<"$stderr$output"
+}
+
+@test "words written ahead are not waited for: the frames go on while they are written" {
+  # A message's words take 2 s, and are written in its closing pause: the
+  # listener is not held on one frame meanwhile, and the message is sent.
+  echo 2 >"$D/slow-final"
+  export LOH_WAKE_FINAL_DEADLINE=10
+  heard "Amy, the tests are green."
+  plan "say 1 3" "quiet 1" hold
+  loh_v wake-word on
+  wait_for 10 sent_count 1
+  [ "$(sent)" = 'say|--queue|amy|🎙 The tests are green.|from=' ]
+  [ "$(grep -c '|final$' "$D/transcribe.log")" -eq 1 ]
+  ! grep -q ' behind: ' "$WS/.loh/wake/log" || { wake_log; return 1; }
+}
+
+@test "once it listens, the listener writes a heartbeat every second" {
+  plan hold
+  loh_v wake-word on
+  wait_for 5 test -s "$WS/.loh/wake/heartbeat"
+  read -r at lag <"$WS/.loh/wake/heartbeat"
+  (($(date +%s) - at <= 2))
+  [[ "$lag" =~ ^[0-9]+\.[0-9]$ ]]
+  sleep 1.3
+  read -r later _ <"$WS/.loh/wake/heartbeat"
+  ((later > at))
+  loh_v wake-word off
+  [ ! -e "$WS/.loh/wake/heartbeat" ]
+}
+
+@test "a listener whose heartbeat is old counts as down, and resume ends it and starts another, without its marks" {
+  cp "$REPO_ROOT/lib/loh/office-ping.sh" "$PLUGIN_TREE/lib/loh/"
+  plan hold
+  loh_v wake-word on
+  wait_for 5 test -s "$WS/.loh/wake/heartbeat"
+  local old
+  old="$(cat "$WS/.loh/wake/worker.pid")"
+  # Frozen: it lives and holds its lock, and writes nothing.
+  kill -STOP -- "-$old"
+  export LOH_WAKE_BEAT_MAX=1
+  sleep 2.5
+  [ "$(loh_v wake-word status | head -n 1)" = "on (not listening)" ]
+  grep -qx 'wake-word down' <(loh_v office-ping)
+  echo amy >"$WS/.loh/conversation"
+  echo "amy $(date +%s)" >"$WS/.loh/listening"
+  loh_v wake-word resume
+  wait_for 10 test -e "$WS/.loh/wake/ready"
+  [ "$(cat "$WS/.loh/wake/worker.pid")" != "$old" ]
+  ! kill -0 "$old" 2>/dev/null
+  [ ! -e "$WS/.loh/conversation" ] && [ ! -e "$WS/.loh/listening" ]
+  wait_for 5 test -s "$WS/.loh/wake/heartbeat"
+  [ "$(loh_v wake-word status | head -n 1)" = on ]
+}
+
+@test "with no message being heard, audio the listener is far behind on is dropped, and the log says how much" {
+  echo 1 >"$D/slow"
+  export LOH_WAKE_QUICK_DEADLINE=5 LOH_WAKE_BACKLOG=0.2
+  heard "blah blah blah" "Amy, the second."
+  plan "say 1 3" "quiet 3.5" "say 2 1.5" "quiet 3.5"
+  listen_through
+  [[ "$output" =~ dropped\ [0-9]+\.[0-9]\ s\ of\ audio:\ [0-9]+\.[0-9]\ s\ behind\ with\ no\ message\ being\ heard ]] || { echo "$output"; return 1; }
+  [ -z "$(sent)" ]
+}
+
+@test "audio it is a little behind on is heard late, not dropped" {
+  echo 1 >"$D/slow"
+  export LOH_WAKE_QUICK_DEADLINE=5 LOH_WAKE_FINAL_DEADLINE=5
+  heard "blah blah blah" "Amy, the second."
+  plan "say 1 3" "quiet 3.5" "say 2 1.5" "quiet 3.5"
+  listen_through
+  [[ "$output" != *" dropped "* ]]
+  [ "$(sent)" = 'say|--queue|amy|🎙 The second.|from=' ]
+}
+
+@test "the crew's names are read when it starts and every few seconds after, not for each look" {
+  export LOH_WAKE_NAMES_EVERY=0.3
+  heard "Amy, one." "Amy, two." "Amy, three."
+  plan "say 1 1.5" "quiet 3.5" "say 2 1.5" "quiet 3.5" "say 3 1.5" "quiet 3.5" hold
+  : >"$D/hc.log"
+  loh_v wake-word on
+  wait_for 10 sent_count 3
+  local before
+  before="$(grep -c '^ls ' "$D/hc.log")"
+  sleep 1
+  # Nothing is being said, and the names are still read again.
+  [ "$(grep -c '^ls ' "$D/hc.log")" -gt "$before" ]
+}

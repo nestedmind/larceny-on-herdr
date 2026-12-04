@@ -426,8 +426,11 @@ start_and_prompt() {
 #                           whole of it: its helpers run whole suites, and it
 #                           is one scope), and at a fifth of the usual weight
 #                           when CPUs are short.
-#   voice  loh_voice.slice  what makes and hears voices. Capped at
-#                           LOH_VOICE_QUOTA (400%), at the usual weight.
+#   voice  loh_voice.slice  what makes voices (piper) and what transcribes
+#                           them (the listener's worker; the listener itself
+#                           only reads the microphone and decides, and is
+#                           left where it starts). Capped at LOH_VOICE_QUOTA
+#                           (400%), at the usual weight.
 #
 # The cap is what keeps the rest of the machine free, and it is low because a
 # laptop slows every core as more of them work: docs/load-test.md has the
@@ -807,11 +810,25 @@ wake_setting() {
   echo off
 }
 
-# wake_running <workspace root>: true while the wake word's listener lives (it
-# holds .loh/wake/worker.lock).
-wake_running() {
+# wake_alive <workspace root>: true while a listener process of the wake word
+# lives (it holds .loh/wake/worker.lock), listening or not.
+wake_alive() {
   local lock="$1/.loh/wake/worker.lock"
   [[ -f "$lock" ]] && command -v flock >/dev/null 2>&1 && ! flock -n "$lock" true
+}
+
+# wake_running <workspace root>: true while the wake word's listener lives and
+# is not stuck. Once it listens it writes .loh/wake/heartbeat ("<time> <lag>")
+# every second; one older than LOH_WAKE_BEAT_MAX seconds (default 10) means a
+# listener that is frozen, or whose microphone gives nothing. A listener that
+# is still starting has no heartbeat yet, and counts.
+wake_running() {
+  local beat="$1/.loh/wake/heartbeat" at=""
+  wake_alive "$1" || return 1
+  [[ -f "$beat" ]] || return 0
+  read -r at _ <"$beat" 2>/dev/null || true
+  [[ "$at" =~ ^[0-9]+$ ]] || return 0
+  (($(date +%s) - at <= ${LOH_WAKE_BEAT_MAX:-10}))
 }
 
 # wake_state <workspace root>: print off, on (the switch is on and a listener

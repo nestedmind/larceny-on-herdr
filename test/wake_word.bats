@@ -474,17 +474,19 @@ engine.transcribe(b"", "Amy", True)
 PY
 }
 
-@test "the engine checks for names and stops with base.en and writes the final text with small.en, on 4 threads, from this machine only" {
+# A message's words get two tries (temperatures), not faster-whisper's six: each
+# can take as long as the first, and the words have a deadline (#235).
+@test "the engine checks for names and stops with base.en and writes the final text with small.en in two tries at most, on 4 threads, from this machine only" {
   engine_run
   diff <(sort "$D/engine.log") <(printf '%s\n' 'load|base.en|cpu|int8|4|True' 'load|small.en|cpu|int8|4|True' \
-    'run|base.en|1|0.0' 'run|small.en|5|fallback' | sort)
+    'run|base.en|1|0.0' 'run|small.en|5|(0.0, 0.4)' | sort)
 }
 
 @test "without base.en downloaded, the engine does its checks with small.en and says so" {
   run engine_run base.en
   [ "$status" -eq 0 ]
   [[ "$output" == *"base.en"*"small.en"* ]]
-  diff "$D/engine.log" <(printf '%s\n' 'load|small.en|cpu|int8|4|True' 'run|small.en|1|0.0' 'run|small.en|5|fallback')
+  diff "$D/engine.log" <(printf '%s\n' 'load|small.en|cpu|int8|4|True' 'run|small.en|1|0.0' 'run|small.en|5|(0.0, 0.4)')
 }
 
 @test "name, stop works while the voice plays, even in the middle of what is heard" {
@@ -829,9 +831,9 @@ setting() { loh_v wake-word status | head -n 1; }
   [ "$status" -eq 2 ]
 }
 
-# The listener is in the voice class, where the kernel caps it; it was at nice 10,
-# which only ordered it among the crew's own processes (#234).
-@test "the listener runs in a scope of the voice class, and not through nice" {
+# What transcribes is in the voice class, where the kernel caps it. The listener
+# itself is left where it starts: it has the microphone to keep up with (#235).
+@test "the listener's worker runs in a scope of the voice class, and the listener itself does not" {
   printf '#!/usr/bin/env bash\nexit 0\n' >"$BIN/systemctl"
   cat >"$BIN/systemd-run" <<'SH'
 #!/usr/bin/env bash
@@ -841,12 +843,13 @@ shift
 exec "$@"
 SH
   chmod +x "$BIN/systemctl" "$BIN/systemd-run"
-  rm -f "$BIN/nice"
   LOH_CLASSES=on XDG_RUNTIME_DIR="$BATS_TEST_TMPDIR" run --separate-stderr loh_v wake-word on
   [ "$status" -eq 0 ] || { echo "$stderr"; return 1; }
-  grep -qE -- "^--user --scope --quiet --slice=loh_voice\.slice --unit=loh-voice-listener-[0-9]+-[0-9]+ -- bash $PLUGIN_TREE/lib/loh/wake-word\.sh\$" "$D/systemd-run.log"
-  # The pid file still names the listener's process group, so it can be ended.
+  [ "$(wc -l <"$D/systemd-run.log")" -eq 1 ]
+  grep -qE -- "^--user --scope --quiet --slice=loh_voice\.slice --unit=loh-voice-whisper-[0-9]+-[0-9]+-1 -- $BIN/python3 -I -B $PLUGIN_TREE/lib/loh/wake_worker\.py $D/engine\.py\$" "$D/systemd-run.log"
+  # The pid file still names the listener's process group, so it and its worker can be ended.
   run --separate-stderr loh_v wake-word off
   [ "$status" -eq 0 ]
   flock -n "$WS/.loh/wake/worker.lock" true
+  ! pgrep -f "$PLUGIN_TREE/lib/loh/wake_worker.py" >/dev/null
 }

@@ -8,7 +8,7 @@
 # wake_setup: a workspace with the wake word's commands, a crew of live agents
 # and recorders for `loh say`, `loh speak` and `loh chime`.
 wake_setup() {
-  voice_setup wake-word.sh wake_word.py crew.sh
+  voice_setup wake-word.sh wake_word.py wake_worker.py crew.sh
   local t p
   for t in python3 sh; do
     p="$(type -P "$t")"
@@ -47,6 +47,15 @@ class Engine:
         return 1.0 if array.array("h", frame)[0] else 0.0
 
     def transcribe(self, pcm, hotwords="", final=False):
+        # A transcription that never ends: the next one, or the next of a
+        # message's whole words. Once: the worker that takes over is not held.
+        for name in ("hang", "hang-final" if final else ""):
+            if name and os.path.exists(D + "/" + name):
+                os.remove(D + "/" + name)
+                time.sleep(60)
+        if final and os.path.exists(D + "/slow-final"):  # only a message's whole words are slow
+            with open(D + "/slow-final") as f:
+                time.sleep(float(f.read()))
         if os.path.exists(D + "/slow"):  # a transcriber that takes its time
             with open(D + "/slow") as f:
                 time.sleep(float(f.read()))

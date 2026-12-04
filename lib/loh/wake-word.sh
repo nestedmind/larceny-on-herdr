@@ -25,12 +25,14 @@
 #
 # The setting is <workspace>/.loh/wake-word ("on" or "off"). There is one
 # listener per workspace, in its own session like the `loh speak` player, so it
-# outlives the turn or terminal that started it. It runs in the voice class
-# (class_argv in common.sh), as does what it starts. In <workspace>/.loh/wake/:
+# outlives the turn or terminal that started it. The listener itself is left
+# where it starts; the worker it starts to transcribe (wake_worker.py) runs in
+# the voice class (class_argv in common.sh). In <workspace>/.loh/wake/:
 # `lock` guards starting and ending it; the listener holds `worker.lock` while
 # it lives and worker.pid is its process group; `ready` is there once it
-# listens; `why` is the word a failed start gave; `log` is what it did (never
-# what was said).
+# listens; `heartbeat` is "<time> <lag>", written every second from then on
+# (wake_running in common.sh); `why` is the word a failed start gave; `log` is
+# what it did (never what was said).
 #
 # LOH_WAKE_PYTHON (the Python to run it with), LOH_WAKE_ENGINE (another engine
 # file) and LOH_WAKE_START_WAIT (seconds `on` waits, default 40) are used by
@@ -92,19 +94,18 @@ lock() {
   flock 8
 }
 
-# launch: start the listener, unless one runs. Call it with the lock held.
+# launch: start the listener, unless one runs. A listener that lives but is
+# stuck (wake_running) is ended first. Call it with the lock held.
 launch() {
   wake_running "$root" && return 0
-  rm -f "$dir/ready" "$dir/why"
+  end_listener
+  rm -f "$dir/ready" "$dir/why" "$dir/heartbeat"
   # The lock is taken here and handed down, so the listener counts as running
   # from the start, however slow a loaded machine is to get it going.
   # A look at the lock (wake_running) holds it for an instant, so wait for it.
   exec 7>"$dir/worker.lock"
   flock -w 2 7 || die "cannot take the listener's lock"
-  # In the voice class, whose cap the kernel holds: its transcribing must never
-  # cut off the office's render. (`nice` only ordered it among the crew's own.)
-  class_argv voice listener
-  LOH_WORKSPACE="$root" LOH_WAKE_WORKER=1 setsid ${CLASS_ARGV[@]+"${CLASS_ARGV[@]}"} bash "${BASH_SOURCE[0]}" \
+  LOH_WORKSPACE="$root" LOH_WAKE_WORKER=1 setsid bash "${BASH_SOURCE[0]}" \
     </dev/null >"$dir/log" 2>&1 3>&- 8>&- &
   printf '%s\n' "$!" >"$dir/worker.pid"
   exec 7>&-
@@ -113,7 +114,7 @@ launch() {
 # end_listener: end the listener's process group. Call it with the lock held.
 end_listener() {
   local pid
-  if wake_running "$root"; then
+  if wake_alive "$root"; then
     pid="$(cat "$dir/worker.pid" 2>/dev/null)" || pid=""
     [[ "$pid" =~ ^[1-9][0-9]*$ && "$pid" != 1 ]] || die "cannot find the listener"
     kill -TERM -- "-$pid" 2>/dev/null || true
@@ -122,8 +123,8 @@ end_listener() {
       flock -w 2 "$dir/worker.lock" true || die "the listener did not stop"
     fi
   fi
-  # A listener that was ended mid-message leaves its marks.
-  rm -f "$dir/ready" "$root/.loh/listening" "$root/.loh/conversation"
+  # A listener that was ended mid-message, or died, leaves its marks.
+  rm -f "$dir/ready" "$dir/heartbeat" "$root/.loh/listening" "$root/.loh/conversation"
 }
 
 on() {
@@ -160,6 +161,12 @@ worker() {
   # that terminal's, so the listener forgets which one started it.
   unset HC_TERMINAL_ID LOH_WAKE_WORKER
   export LOH_WORKSPACE="$root" LOH_WAKE_CREW="$WS_NAME" LOH_BIN="$LOH_ROOT/bin/loh"
+  # Its transcribing is what uses the CPU, and it must never cut off the
+  # office's render: the worker that does it starts in the voice class, whose
+  # cap the kernel holds. These are the words that put it there, one a line.
+  class_argv voice whisper
+  LOH_WAKE_WORKER_IN="$(printf '%s\n' ${CLASS_ARGV[@]+"${CLASS_ARGV[@]}"})"
+  export LOH_WAKE_WORKER_IN
   # -I -B: nothing is imported from the folder it runs in, and no __pycache__.
   exec "$python" -I -B "$(dirname "${BASH_SOURCE[0]}")/wake_word.py"
 }

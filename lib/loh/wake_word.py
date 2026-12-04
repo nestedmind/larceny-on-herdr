@@ -21,6 +21,14 @@ tests):
   speech_prob(frame) -> 0..1, for one FRAME of 16-bit samples, in order
   transcribe(pcm, hotwords, final) -> text; final is for a message's last
     words, else it is a quick look for a name or a stop
+
+It is two processes. This one reads the microphone, runs the detector and
+decides what is done with what was said. Transcribing is done by a worker
+(wake_worker.py, see Ears), because a Whisper call cannot be interrupted and a
+process can be killed: each transcription has a deadline, and one that misses
+it costs that message, not the listener. Three threads here: one drains the
+microphone, one (the loop in main) takes the frames in order, and one writes
+the heartbeat every second.
 """
 
 import array
@@ -57,6 +65,13 @@ LONG_DRAFT = frames(0.6)  # the pause in longer speech after which it is written
 BEHIND = 0.3  # seconds: a frame this old has been followed by others unread
 LATE = 1.0  # seconds behind the microphone from which the log says so,
 LATE_EVERY = 5.0  # and how often it says it again while that lasts
+QUICK_DEADLINE = 2.0  # seconds a quick look may take,
+FINAL_DEADLINE = 4.0  # and a message's words: this, or 1.5 times their audio if that is more
+START_DEADLINE = 60.0  # seconds the worker has to load its models
+BACKLOG = 10.0  # seconds: with no message being heard, frames older than this are dropped
+STUCK = 150.0  # seconds on one frame, longer than any deadline: the listener ends itself
+BEAT_MIC = 10.0  # seconds without a frame from the microphone that stop the heartbeat
+NAMES_EVERY = 10.0  # seconds between two readings of the crew's names
 MAX_SPEECH = frames(60)
 FOLLOW_UP = frames(6)  # after the name alone, how long the message may take
 TAIL = frames(0.3)  # after a voice ends, its echo is still not Matt
@@ -291,7 +306,7 @@ class Crew:
 
     def __init__(self, loh, root, crew):
         self.loh, self.root, self.crew = loh, root, crew
-        self.cached, self.at = {}, None
+        self.cached = None
 
     def run(self, args, **more):
         try:
@@ -309,10 +324,25 @@ class Crew:
             return None
 
     def names(self):
-        """{name: [other spellings]}: the roster and the live crew, read again
-        after 10 seconds, so an agent added later wakes too."""
-        if self.at is not None and time.monotonic() - self.at < 10:
-            return self.cached
+        """{name: [other spellings]}: the roster and the live crew, as last
+        read. keep_names reads them again every 10 seconds, so an agent added
+        later wakes too, and the frame loop never waits for the two commands
+        that takes."""
+        if self.cached is None:
+            self.read_names()
+        return self.cached
+
+    def keep_names(self):
+        every = float(os.environ.get("LOH_WAKE_NAMES_EVERY", NAMES_EVERY))
+
+        def keep():
+            while True:
+                time.sleep(every)
+                self.read_names()
+
+        threading.Thread(target=keep, daemon=True).start()
+
+    def read_names(self):
         found = []
         roster = self.json([self.loh, "crew", "--json"]) or {}
         for key in ("coordinator", "reviewer", "advisor", "teacher"):
@@ -336,8 +366,7 @@ class Crew:
                         names[words[0].lower()] += [plain(w) for w in words[1:]]
         except OSError:
             pass
-        self.cached, self.at = names, time.monotonic()
-        return names
+        self.cached = names
 
     def hotwords(self):
         return ", ".join(n.capitalize() for n in self.names())
@@ -509,6 +538,8 @@ class Speech:
         self.speaker = ""  # whose voice played last while this was said
         self.looked = False
         self.drop = False  # nothing more of it is kept or looked at
+        self.ahead = None  # the draft being written, until its words are back
+        self.lost = False  # its last transcription was abandoned
 
     def pcm(self):
         return b"".join(self.audio)
@@ -569,6 +600,181 @@ class Conversation:
             self.close()
 
 
+class EngineError(Exception):
+    """The worker could not load the engine, or the engine failed on a request."""
+
+
+class Asked:
+    """One transcription asked of the worker."""
+
+    def __init__(self, pcm, hotwords, final, lag):
+        self.pcm, self.hotwords, self.final = pcm, hotwords, final
+        self.lag = lag  # how late the listener came to it
+        self.seconds = len(pcm) / 2 / RATE
+        self.sent = self.finished = None  # when the worker got it and answered
+        self.text = ""
+        self.done = False  # answered, or abandoned
+        self.lost = False  # abandoned: there are no words
+
+    def deadline(self):
+        if not self.final:
+            return float(os.environ.get("LOH_WAKE_QUICK_DEADLINE", QUICK_DEADLINE))
+        return max(float(os.environ.get("LOH_WAKE_FINAL_DEADLINE", FINAL_DEADLINE)), 1.5 * self.seconds)
+
+
+class Ears:
+    """The worker process that transcribes, and the one request it has.
+
+    The worker does one transcription at a time. A request that misses its
+    deadline (Asked.deadline, counted from when the worker got it) is abandoned:
+    the worker is killed, a new one is started, and the request has no words.
+    Only the frame loop's thread calls this; a thread per worker reads its
+    answers into a queue.
+    """
+
+    def __init__(self, argv):
+        self.argv = argv  # the worker's command; a --unit= word gets a number of its own
+        self.answers = queue.Queue()
+        self.worker = None
+        self.life = 0  # which worker this is: answers of an earlier one are not taken
+        self.ready = False
+        self.started = 0.0
+        self.flying = None  # the request the worker has
+        self.next = None  # the one that waits for it to be free
+        self.fails = 0  # workers in a row that stopped before they were ready
+
+    def start(self):
+        self.life += 1
+        self.ready, self.started = False, time.monotonic()
+        argv = [a + "-%d" % self.life if a.startswith("--unit=") else a for a in self.argv]
+        self.worker = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+        threading.Thread(target=self.read, args=(self.worker, self.life), daemon=True).start()
+
+    def read(self, worker, life):
+        for line in worker.stdout:
+            try:
+                self.answers.put((life, json.loads(line)))
+            except ValueError:
+                pass
+        self.answers.put((life, None))
+
+    def stop(self):
+        if self.worker and self.worker.poll() is None:
+            self.worker.kill()
+
+    def busy(self):
+        return not self.ready or self.flying is not None or self.next is not None
+
+    def ask(self, pcm, hotwords, final, lag, spare=False):
+        """Ask for a transcription. spare is for words written ahead, which may
+        never be needed: they are only asked for when the worker is free, and
+        None is returned when it is not."""
+        if spare and self.busy():
+            return None
+        self.next = Asked(pcm, hotwords, final, lag)
+        self.send()
+        return self.next or self.flying
+
+    def send(self):
+        if self.flying is None and self.next is not None and self.ready:
+            self.flying, self.next = self.next, None
+            head = {"bytes": len(self.flying.pcm), "hotwords": self.flying.hotwords, "final": self.flying.final}
+            data = (json.dumps(head) + "\n").encode() + self.flying.pcm
+            # On a thread: a worker that has stopped reading must not hold the
+            # frame loop. Killing it ends the write.
+            threading.Thread(target=self.write, args=(self.worker, data), daemon=True).start()
+            self.flying.sent = time.monotonic()
+
+    @staticmethod
+    def write(worker, data):
+        try:
+            worker.stdin.write(data)
+            worker.stdin.flush()
+        except (OSError, ValueError):
+            pass  # it is gone: its reader says so
+
+    def due(self):
+        """When what is being waited for has taken too long."""
+        if not self.ready:
+            return self.started + float(os.environ.get("LOH_WAKE_START_DEADLINE", START_DEADLINE))
+        if self.flying is not None:
+            return self.flying.sent + self.flying.deadline()
+        return None
+
+    def take(self, wait_for=None):
+        """Take the worker's answers. With wait_for, a request, until that one
+        is done: answered or abandoned."""
+        while True:
+            self.send()
+            due, now = self.due(), time.monotonic()
+            if due is not None and now >= due:
+                self.abandon()
+                continue
+            waiting = wait_for is not None and not wait_for.done
+            try:
+                if waiting:
+                    life, answer = self.answers.get(timeout=min(due - now, 1.0))
+                else:
+                    life, answer = self.answers.get_nowait()
+            except queue.Empty:
+                if waiting:
+                    continue
+                return
+            if life == self.life:
+                self.answer(answer)
+
+    def wait_ready(self):
+        while not self.ready:
+            due = self.due()
+            try:
+                life, answer = self.answers.get(timeout=max(0.0, due - time.monotonic()))
+            except queue.Empty:
+                raise EngineError("the transcriber did not start in time")
+            if life == self.life:
+                if answer is None:
+                    raise EngineError("the transcriber stopped as it started")
+                self.answer(answer)
+
+    def answer(self, answer):
+        a = self.flying
+        if answer is None:  # the worker is gone
+            self.fails = 0 if self.ready else self.fails + 1
+            if self.fails >= 3:
+                raise EngineError("the transcriber keeps stopping as it starts")
+            log("the transcriber stopped; starting another")
+            self.lose(a)
+            self.start()
+        elif "ready" in answer:
+            if not answer["ready"]:
+                raise EngineError(answer.get("error", "the engine did not load"))
+            self.ready, self.fails = True, 0
+        elif "error" in answer:
+            raise EngineError(answer["error"])
+        elif a is not None:
+            a.text, a.finished, a.done = answer.get("text", ""), time.monotonic(), True
+            self.flying = None
+            # What it cost, and how late the listener came to it: never the words.
+            log(
+                "transcribed %.1f s of audio (%s) in %.2f s, lag %.2f s"
+                % (a.seconds, "final" if a.final else "quick", a.finished - a.sent, a.lag)
+            )
+
+    def lose(self, a):
+        if a is not None:
+            a.lost = a.done = True
+            self.flying = None
+
+    def abandon(self):
+        """The deadline passed: end the worker and start another."""
+        a = self.flying
+        if a is None:
+            raise EngineError("the transcriber did not start in time")
+        log("transcription abandoned after %.1f s (%.1f s of audio)" % (time.monotonic() - a.sent, a.seconds))
+        self.lose(a)
+        self.stop()
+        self.start()
+
+
 class Pace:
     """How far the listener is behind the microphone, for the log. The loop that
     takes the frames says which one it has in hand; look, called from another
@@ -589,9 +795,11 @@ class Pace:
         self.hand = None
 
     def look(self):
+        """Say in the log when it is behind, or has caught up. Returns (lag,
+        seconds on the frame in hand)."""
         now, hand, waiting = time.monotonic(), self.hand, self.waiting()
         if hand is None and waiting:
-            return  # between two frames
+            return 0.0, 0.0  # between two frames
         lag, held = (now - hand[0], now - hand[1]) if hand else (0.0, 0.0)
         if lag >= LATE:
             if self.since is None:
@@ -603,11 +811,12 @@ class Pace:
         elif self.since is not None:
             log("caught up: behind for %.1f s, lag at most %.1f s" % (now - self.since, self.worst))
             self.since, self.worst, self.said = None, 0.0, None
+        return lag, held
 
 
 class Listener:
-    def __init__(self, engine, crew, captured=lambda: 0):
-        self.engine, self.crew = engine, crew
+    def __init__(self, engine, ears, crew, captured=lambda: 0):
+        self.engine, self.ears, self.crew = engine, ears, crew
         self.captured = captured  # how many frames the microphone has given
         self.at = None  # when the frame in hand came
         self.before = collections.deque(maxlen=PRE_ROLL)
@@ -676,7 +885,7 @@ class Listener:
         s.pause = 0 if score >= SPEECH_OFF else s.pause + 1
         if not s.pause:
             s.heard = at
-            s.draft = None  # there is more of it than was written
+            s.draft = s.ahead = None  # there is more of it than was written
         if guarded and not s.echo:
             s.echo = True
             s.drop = False
@@ -695,13 +904,23 @@ class Listener:
             self.write_ahead(s, at)
             self.hear(s, self.over(s))
 
+    def idle(self):
+        """True when nothing of Matt's is being heard or waited for."""
+        return self.speech is None and self.waiting is None
+
+    def lag(self):
+        return time.monotonic() - self.at if self.at else 0.0
+
     def over(self, s):
         """True when the message has ended: after Matt's pause, or sooner for a
         short one that has been written and reads as finished: something more
         than a name or a filler, that does not trail off."""
         if s.pause >= s.end_pause or s.length >= MAX_SPEECH:
             return True
-        if s.draft is None or s.spoken() > SHORT or s.pause < SHORT_PAUSE:
+        if s.spoken() > SHORT or s.pause < SHORT_PAUSE:
+            return False
+        self.draft(s, True)  # from here its words decide, so they are waited for
+        if s.draft is None:
             return False
         found = addressed(s.draft, self.crew.names())
         return not (is_snippet(found[1] if found else s.draft) or trails_off(s.draft))
@@ -713,7 +932,19 @@ class Listener:
         frames waiting that may show the pause to be over already."""
         due = QUIET if s.spoken() <= SHORT else LONG_DRAFT
         if not s.drop and s.pause == due and time.monotonic() - at <= BEHIND:
-            s.draft = self.transcribe(s, True)
+            # Asked for, not waited for: the frames go on while it is written.
+            s.ahead = self.ears.ask(s.pcm(), self.crew.hotwords(), True, self.lag(), spare=True)
+        self.draft(s, False)
+
+    def draft(self, s, wait):
+        """Take the words written ahead, if they are back; with wait, when they are."""
+        if s.ahead is None:
+            return
+        self.ears.take(s.ahead if wait else None)
+        if s.ahead.done:
+            if not s.ahead.lost:
+                s.draft, s.written = s.ahead.text, s.ahead.finished
+            s.ahead = None
 
     def hear(self, s, ended):
         if not s.drop:
@@ -728,6 +959,7 @@ class Listener:
 
     def words(self, s, final):
         """What was said: the words written ahead, if any, else transcribed now."""
+        self.draft(s, True)
         return self.transcribe(s, final) if s.draft is None else s.draft
 
     def look_for_name(self, s, ended):
@@ -756,16 +988,14 @@ class Listener:
         s.name = name
 
     def transcribe(self, s, final):
-        pcm = s.pcm()
-        asked = time.monotonic()
-        text = self.engine.transcribe(pcm, self.crew.hotwords(), final).strip()
-        s.written = time.monotonic()
-        # What it cost, and how late the listener came to it: never the words.
-        log(
-            "transcribed %.1f s of audio (%s) in %.2f s, lag %.2f s"
-            % (len(pcm) / 2 / RATE, "final" if final else "quick", s.written - asked, asked - (self.at or asked))
-        )
-        return text
+        """The words of the speech so far, waited for. "" when the transcription
+        was abandoned (Ears): s.lost then says the message was not caught."""
+        asked = self.ears.ask(s.pcm(), self.crew.hotwords(), final, self.lag())
+        self.ears.take(asked)
+        s.lost = asked.lost
+        if not asked.lost:
+            s.written = asked.finished
+        return asked.text
 
     @staticmethod
     def log_times(s, sent):
@@ -782,6 +1012,12 @@ class Listener:
 
     def finish(self, s, text):
         """The whole of a message is in: act on it."""
+        if s.lost:  # its words never came: not caught, whoever it was for
+            name = self.waiting[0] if self.waiting else s.name
+            self.waiting = None
+            if name:
+                self.crew.missed(name)
+            return
         found = addressed(text, self.crew.names())
         partner = self.talk.partner()
         follow = False  # it needed no name: it is the conversation's
@@ -854,7 +1090,7 @@ class Listener:
         if not s.drop and (ended or len(s.audio) >= min(ECHO_KEEP + new, ECHO_LONG)):
             names = self.crew.names()
             asked = time.monotonic()
-            heard = self.transcribe(s, False)
+            heard = self.transcribe(s, False)  # "" when abandoned: nothing stops the voice
             self.check_took = time.monotonic() - asked
             if self.interrupts(s, heard, names):
                 self.crew.stop_voice()
@@ -976,14 +1212,28 @@ def fail(dir, word, why):
     sys.exit(1)
 
 
+def worker_argv(engine):
+    """The worker's command: this Python on wake_worker.py, after the words of
+    LOH_WAKE_WORKER_IN (one a line; wake-word.sh gives those that start it in
+    the voice class)."""
+    here = os.path.dirname(os.path.abspath(__file__))
+    before = [w for w in os.environ.get("LOH_WAKE_WORKER_IN", "").split("\n") if w]
+    return before + [sys.executable, "-I", "-B", os.path.join(here, "wake_worker.py"), engine]
+
+
 def main():
     root = os.environ["LOH_WORKSPACE"]
     dir = os.path.join(root, ".loh", "wake")
     crew = Crew(os.environ["LOH_BIN"], root, os.environ["LOH_WAKE_CREW"])
     here = os.path.dirname(os.path.abspath(__file__))
+    path = os.environ.get("LOH_WAKE_ENGINE") or os.path.join(here, "wake_engine.py")
+    ears = Ears(worker_argv(path))
     try:
-        engine = load_engine(os.environ.get("LOH_WAKE_ENGINE") or os.path.join(here, "wake_engine.py"))
+        engine = load_engine(path)  # for the detector: the worker loads the models
+        ears.start()
+        ears.wait_ready()
     except Exception as e:  # any failure to load it reads the same to Matt
+        ears.stop()
         fail(dir, "no-engine", repr(e))
     try:
         mic = subprocess.Popen(
@@ -993,12 +1243,14 @@ def main():
             stderr=subprocess.DEVNULL,
         )
     except OSError as e:
+        ears.stop()
         fail(dir, "no-mic", repr(e))
 
     # The microphone is drained on its own thread, so a slow transcription never
     # backs it up, and each frame is marked with what was playing as it came.
     heard = queue.Queue()
     captured = [0]
+    last = [time.monotonic()]  # when the microphone last gave a frame
 
     def drain():
         while True:
@@ -1006,18 +1258,39 @@ def main():
             if len(frame) < FRAME:
                 heard.put(None)
                 return
-            at = time.monotonic()
+            at = last[0] = time.monotonic()
             playing, name = voices(root)
             heard.put((frame, playing, reading(root) if playing else "", captured[0], name, at))
             captured[0] += 1
 
     threading.Thread(target=drain, daemon=True).start()
     pace = Pace(heard.qsize)
+    beat = os.path.join(dir, "heartbeat")
+
+    def leave():
+        """What a listener that stops, however it stops, takes with it."""
+        mic.kill()
+        ears.stop()
+        crew.listening_ends()
+        crew.conversation("")
+        for name in ("ready", "heartbeat"):
+            Crew.remove(os.path.join(dir, name))
 
     def watch():
+        # Every second: say in the log how far behind it is, and write the
+        # heartbeat, "<time> <lag>", that tells loh this listener is alive
+        # (wake_running in common.sh). It stops when the microphone gives
+        # nothing, and a loop held on one frame for longer than any deadline
+        # allows ends the listener, so that it is started again.
         while True:
             time.sleep(1)
-            pace.look()
+            lag, held = pace.look()
+            if held >= STUCK:
+                log("stuck on one frame for %.0f s: stopping, to be started again" % held)
+                leave()
+                os._exit(1)
+            if time.monotonic() - last[0] < BEAT_MIC:
+                Crew.write(beat, "%d %.1f\n" % (time.time(), lag))
 
     try:
         first = heard.get(timeout=10)
@@ -1028,7 +1301,10 @@ def main():
             fail(dir, "no-mic", "pw-record gave no audio")
         crew.listening("")  # a listener that died may have left its mark
         crew.conversation("")
-        listener = Listener(engine, crew, lambda: captured[0])
+        crew.names()
+        crew.keep_names()
+        listener = Listener(engine, ears, crew, lambda: captured[0])
+        backlog = float(os.environ.get("LOH_WAKE_BACKLOG", BACKLOG))
         try:
             # The first frame goes through the detector before "ready": one that
             # loads but cannot run must not read as listening.
@@ -1039,6 +1315,16 @@ def main():
             threading.Thread(target=watch, daemon=True).start()
             item = heard.get()
             while item is not None:
+                # With no message being heard, what is far behind is not worth
+                # hearing late: it is dropped, so the listener is at the
+                # microphone again at once.
+                behind, dropped = time.monotonic() - item[5], 0
+                while item is not None and listener.idle() and time.monotonic() - item[5] > backlog:
+                    item, dropped = heard.get(), dropped + 1
+                if dropped:
+                    log("dropped %.1f s of audio: %.1f s behind with no message being heard"
+                        % (dropped * FRAME_SAMPLES / RATE, behind))
+                    continue
                 pace.take(item[5])
                 listener.feed(*item)
                 pace.done()
@@ -1049,13 +1335,7 @@ def main():
             fail(dir, "no-engine", repr(e))
         log("the microphone closed")
     finally:
-        mic.kill()
-        crew.listening_ends()
-        crew.conversation("")
-        try:
-            os.remove(os.path.join(dir, "ready"))
-        except OSError:
-            pass
+        leave()
 
 
 if __name__ == "__main__":

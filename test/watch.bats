@@ -913,3 +913,23 @@ office_is_open() {
   from_outside "$BATS_TEST_TMPDIR/elsewhere" w
   refused "$BATS_TEST_TMPDIR/elsewhere"
 }
+
+# A listener that died or is stuck is started again while loh watch runs (#235).
+@test "while it runs, watch starts the wake word's listener again when it is on and down" {
+  echo on >"$LOH_WORKSPACE/.loh/wake-word"
+  printf 'printf "%%s\\n" "$*" >>"$D/wake.log"\n' >"$PLUGIN_TREE/lib/loh/wake-word.sh"
+  # hc events that lasts a second.
+  sed -i 's|^  events)$|  events)\n    read -r -t 1 _ <> <(:)|' "$BIN/hc"
+  LOH_WATCH_WAKE_EVERY=0.2 LOH_WATCH_RESTARTS=0 run_watch
+  [ "$status" -eq 0 ]
+  # Once as it starts, and again by the guard.
+  [ "$(grep -cx resume "$D/wake.log")" -ge 3 ]
+}
+
+@test "watch leaves a wake word that is off alone" {
+  printf 'printf "%%s\\n" "$*" >>"$D/wake.log"\n' >"$PLUGIN_TREE/lib/loh/wake-word.sh"
+  sed -i 's|^  events)$|  events)\n    read -r -t 1 _ <> <(:)|' "$BIN/hc"
+  LOH_WATCH_WAKE_EVERY=0.2 LOH_WATCH_RESTARTS=0 run_watch
+  [ "$status" -eq 0 ]
+  [ ! -e "$D/wake.log" ]
+}
