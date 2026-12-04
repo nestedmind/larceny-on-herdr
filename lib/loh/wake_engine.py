@@ -12,21 +12,26 @@ RATE = 16000
 CONTEXT = 64  # the samples before a frame that the detector looks at again
 # The encoder's window, in mel frames of 10 ms.
 WINDOW_MIN = 1000  # shorter than this and the words begin to repeat
+# A message's words get more: at 10 s small.en misheard more of the crew's names
+# than over the full window (41 of 48 spoken by piper voices against 45), at
+# 15 s fewer (43). The quick looks caught as many at 10 s as over the full one.
+WINDOW_MIN_FINAL = 1500
 WINDOW_SPARE = 500  # quiet left after the audio
 WINDOW_FULL = 3000  # the 30 s that Whisper is built for
 
 
-def window(seconds):
+def window(seconds, final):
     """The frames of the encoder's window that this much audio needs."""
     needed = -int(-seconds * 100 // 1) + WINDOW_SPARE
-    return min(WINDOW_FULL, max(WINDOW_MIN, needed + needed % 2))
+    least = WINDOW_MIN_FINAL if final else WINDOW_MIN
+    return min(WINDOW_FULL, max(least, needed + needed % 2))
 
 
 class Fitted(WhisperModel):
     """Whisper whose encoder is given only as much of its window as the audio
     needs. It otherwise pads everything to 30 s and takes as long over 2 s of
-    speech as over 30: on 4 threads of a laptop, small.en takes about 3.5 s over
-    the full window and about 1 s over 10 s of it."""
+    speech as over 30: on 4 threads of a laptop in its balanced profile, small.en
+    takes about 1.6 s over the full window and about 0.7 s over 15 s of it."""
 
     frames = WINDOW_FULL
 
@@ -74,7 +79,7 @@ class Engine:
         # as more can take several times as long.
         whisper = self.model if final else self.quick
         # By the audio as it came: the voice filter only ever shortens it.
-        whisper.frames = window(len(pcm) / 2 / RATE)
+        whisper.frames = window(len(pcm) / 2 / RATE, final)
         segments, _ = whisper.transcribe(
             self.samples(pcm),
             language="en",

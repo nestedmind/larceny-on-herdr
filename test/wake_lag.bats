@@ -75,7 +75,7 @@ looks() { cut -d'|' -f3 "$D/transcribe.log" | tr '\n' ' '; }
 # given only as much of its window as the audio needs. The real wake_engine.py
 # over stand-ins for numpy and faster-whisper, which say how many mel frames
 # (100 a second) reached the encoder for each length of audio.
-@test "the encoder is given a window that fits the audio: 5 s more than it, 10 s at least, 30 s at most" {
+@test "the encoder is given a window that fits the audio: 5 s more than it, 10 s at least (15 s for the final words), 30 s at most" {
   local s="$BATS_TEST_TMPDIR/stubs"
   mkdir -p "$s/faster_whisper"
   cat >"$s/numpy.py" <<'PY'
@@ -126,12 +126,12 @@ spec = importlib.util.spec_from_file_location("wake_engine", sys.argv[1])
 module = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(module)
 engine = module.Engine()
-for seconds, final in ((2, False), (2, True), (8, True), (8.005, True), (25, True), (28, True), (45, True)):
+for seconds, final in ((2, False), (8, False), (2, True), (10, True), (12, True), (12.005, True), (25, True), (28, True), (45, True)):
     engine.transcribe(bytes(int(seconds * 16000) * 2), "Amy", final)
 PY
   [ "$status" -eq 0 ] || { echo "$output"; return 1; }
-  diff <(printf '%s\n' "$output") <(printf '%s\n' 'base.en 1000' 'small.en 1000' 'small.en 1300' 'small.en 1302' \
-    'small.en 3000' 'small.en 3000' 'small.en 3000')
+  diff <(printf '%s\n' "$output") <(printf '%s\n' 'base.en 1000' 'base.en 1300' 'small.en 1500' 'small.en 1500' \
+    'small.en 1700' 'small.en 1702' 'small.en 3000' 'small.en 3000' 'small.en 3000')
 }
 
 @test "a name with nothing but filler, or nothing at all, waits for the whole pause" {
