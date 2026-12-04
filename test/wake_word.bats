@@ -727,16 +727,6 @@ setting() { loh_v wake-word status | head -n 1; }
   [ ! -e "$D/record.log" ]
 }
 
-@test "the listener runs at low priority, so the office's render comes first" {
-  plan hold
-  loh_v wake-word on
-  listening
-  local mine theirs
-  mine="$(ps -o ni= -p "$BASHPID")"
-  theirs="$(ps -o ni= -p "$(cat "$WS/.loh/wake/worker.pid")")"
-  ((theirs == (mine + 10 > 19 ? 19 : mine + 10)))
-}
-
 @test "on starts one listener that outlives the command; off ends it and the microphone" {
   plan hold
   run --separate-stderr loh_v wake-word on
@@ -837,4 +827,26 @@ setting() { loh_v wake-word status | head -n 1; }
   [ "$status" -eq 2 ]
   run loh_v wake-word maybe
   [ "$status" -eq 2 ]
+}
+
+# The listener is in the voice class, where the kernel caps it; it was at nice 10,
+# which only ordered it among the crew's own processes (#234).
+@test "the listener runs in a scope of the voice class, and not through nice" {
+  printf '#!/usr/bin/env bash\nexit 0\n' >"$BIN/systemctl"
+  cat >"$BIN/systemd-run" <<'SH'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >>"$D/systemd-run.log"
+while [[ $# -gt 0 && "$1" != -- ]]; do shift; done
+shift
+exec "$@"
+SH
+  chmod +x "$BIN/systemctl" "$BIN/systemd-run"
+  rm -f "$BIN/nice"
+  LOH_CLASSES=on XDG_RUNTIME_DIR="$BATS_TEST_TMPDIR" run --separate-stderr loh_v wake-word on
+  [ "$status" -eq 0 ] || { echo "$stderr"; return 1; }
+  grep -qE -- "^--user --scope --quiet --slice=loh_voice\.slice --unit=loh-voice-listener-[0-9]+-[0-9]+ -- bash $PLUGIN_TREE/lib/loh/wake-word\.sh\$" "$D/systemd-run.log"
+  # The pid file still names the listener's process group, so it can be ended.
+  run --separate-stderr loh_v wake-word off
+  [ "$status" -eq 0 ]
+  flock -n "$WS/.loh/wake/worker.lock" true
 }
