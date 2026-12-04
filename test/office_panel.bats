@@ -26,7 +26,8 @@ const el = () => {
     if (k === "node") return node;
     return (...a) => {
       if (k === "id") id = node.id = a[0];
-      if (k === "child" || k === "children") node.kids.push(...[a[0]].flat());
+      // A retained view put in the tree shows what it holds (see `initcx` in run.mjs).
+      if (k === "child" || k === "children") node.kids.push(...[a[0]].flat().map((x) => (x && x.paint ? x.paint() : x)));
       if (k === "on_mouse_down") node.down[a[0]] = a[1];
       if (k === "on_click") node.click = a[0];
       if (k === "when" && a[0]) a[1](self);
@@ -38,6 +39,7 @@ const el = () => {
   return self;
 };
 export const div = el;
+export class View {}
 export const svg = () => el();
 export const image = (p) => { (globalThis.IMAGES ||= []).push(p); return el(); };
 const pb = () => new Proxy({}, { get: () => () => pb() });
@@ -76,7 +78,7 @@ export const unlink = (p) => { home(p); return real.unlink(p); };
 export const rmdir = (p) => { home(p); return real.rmdir(p); };
 JS
   echo '{"type":"module"}' > "$d/package.json"
-  for f in panel chat crew draw photos reactions voice; do sed -E 's#from "\./([a-z]+)\.js"#from "./\1.mjs"#; s#from "fs/promises"#from "./herdrfs.mjs"#' "$(mod_dir)/$f.js" > "$d/$f.mjs"; done
+  for f in panel chat crew draw photos reactions voice programs; do sed -E 's#from "\./([a-z]+)\.js"#from "./\1.mjs"#; s#from "fs/promises"#from "./herdrfs.mjs"#' "$(mod_dir)/$f.js" > "$d/$f.mjs"; done
   export LOH_BIN="${LOH_BIN:-$REPO_ROOT/bin/loh}"
   cat > "$d/run.mjs" <<EOF
 import { Panel } from "./panel.mjs";
@@ -100,7 +102,14 @@ const mkcx = () => {
 // An event handler's call: its cx is valid while the handler runs and dead after.
 const click = (fn) => { const cx = mkcx(); try { fn(cx); } finally { cx.alive = false; } };
 const settle = async () => { for (let i = 0; i < 5; i++) { await new Promise((r) => setImmediate(r)); await Promise.all(tasks); } };
-const panel = new Panel({ loh: () => "loh" });
+// The context the office keeps from init, which the panel makes its log view with. A retained view is drawn again
+// every time here; with globalThis.RETAINED it is drawn as herdr draws one: when it is first shown, and after a notify.
+const initcx = { timer: { after(ms, fn) { (globalThis.LOG_TIMERS ||= []).push({ ms, fn }); return { cancel() {} }; } },
+  notify(v) { if (v) v.dirty = true; (globalThis.REPAINTS ||= []).push(v ? "log" : "office"); },
+  new(C, p) { const inst = new C(p); inst.init(p); const v = { dirty: true, kept: null, paints: 0,
+    paint() { if (v.dirty || !globalThis.RETAINED) { v.dirty = false; v.paints++; v.kept = inst.render(mkcx()); } return v.kept; } }; return v; } };
+const made = (host) => { const p = new Panel(host); p.retain(initcx); return p; };
+const panel = made({ loh: () => "loh" });
 const agent = { address: "t1", name: "Scofield", rawName: "scofield", status: "idle", cwd: "/ws" };
 click((cx) => panel.select(agent, cx));
 const input = panel.inputs.get("t1");
@@ -835,7 +844,7 @@ console.log(JSON.stringify([on, off, globalThis.CALLS || [], taskErrors, deadUse
   RDIR="$d" run panel_js '
 panel.host.reactDir = () => process.env.RDIR;
 click((cx) => panel.react({ role: "assistant", id: "a1", text: "#61 is merged", ts: "" }, "👍", cx)); await settle();
-const again = new Panel({ loh: () => "loh", reactDir: () => process.env.RDIR });
+const again = made({ loh: () => "loh", reactDir: () => process.env.RDIR });
 click((cx) => again.select(agent, cx));
 await again.loadReactions(agent);
 console.log(JSON.stringify([again.owner, globalThis.REACT_CALLS.map((c) => [c.a.slice(0, 3), c.cwd]), taskErrors, deadUses]));'
@@ -1848,4 +1857,92 @@ panel.turns = panel.turns.slice(-16);
 console.log(draw().length, !!globalThis.ON["panel-earlier:on_click"]);'
   [ "$status" -eq 0 ]
   [ "$output" = "16 false" ]
+}
+
+# Building the log's rows is most of what the panel costs, so the log is a view of its own: herdr draws it again only
+# when told to, and the office tells it only when something the log shows has changed.
+LOG_VIEW_JS='
+globalThis.RETAINED = true;
+let th = '"$THEME"';
+let speaking = "", person = "Matt", width = 360;
+const p = made({ loh: () => "loh", speaking: () => speaking, person: () => person, width: () => width });
+click((cx) => p.select(agent, cx));
+p.loaded = true;
+p.turns = [{ role: "user", id: "u0", text: "Hi", ts: "" }, { role: "assistant", id: "a0", text: "Hello", ts: "" }];
+const draw = () => click((cx) => p.render(th, {}, cx));
+// The tasks the office set to repaint the log, run as herdr runs them once the render is over, and then the frame
+// that follows: the log alone, if it was told to draw.
+const run1 = () => { const due = (globalThis.LOG_TIMERS || []).splice(0); for (const t of due) t.fn(initcx); if (p.logView.dirty) p.logView.paint(); return due.length; };
+draw(); draw(); run1(); draw();
+const paints = () => p.logView.paints;
+'
+
+@test "log view: an office render leaves the chat log as it is while nothing it shows has changed" {
+  run panel_js "$LOG_VIEW_JS"'
+const before = paints();
+draw(); draw(); draw();
+console.log(run1(), paints() - before);'
+  [ "$status" -eq 0 ]
+  [ "$output" = "0 0" ]
+}
+
+@test "log view: each thing the log shows repaints it once when it changes" {
+  run panel_js "$LOG_VIEW_JS"'
+const changes = {
+  turns: () => { p.turns = p.turns.concat({ role: "assistant", id: "a1", text: "More", ts: "" }); },
+  sent: () => { p.pending.push({ text: "mine" }); },
+  unsure: () => { p.pending[0].unsure = true; },
+  reaction: () => { p.owner = [{ id: "a0", emoji: "x" }]; },
+  theirs: () => { p.agentR = []; },
+  photos: () => { p.photos = new Map(); },
+  emoji: () => { p.emojiSrcs = new Map(); },
+  hover: () => { p.hover = "m-a0"; },
+  copied: () => { p.copied = "m-a0"; },
+  code: () => { p.codeHover = "code-a0-1"; },
+  earlier: () => { p.logRows += 16; },
+  loading: () => { p.loaded = false; },
+  theme: () => { th = { ...th, canvas: "#123456" }; },
+  speaking: () => { speaking = "scofield"; },
+  owner: () => { person = "Sam"; },
+  narrow: () => { width = 300; },
+  tabbed: () => { p.logEnd = null; },
+  renamed: () => { click((cx) => p.sync([{ ...agent, name: "michael" }], cx)); },
+};
+const wrong = [];
+for (const [what, change] of Object.entries(changes)) {
+  const before = paints();
+  change(); draw();
+  const asked = run1(); draw(); draw();
+  const again = run1();
+  if (asked !== 1 || again !== 0 || paints() - before !== 1) wrong.push(`${what}:${asked}/${again}/${paints() - before}`);
+}
+console.log(wrong.join(" ") || "all");'
+  [ "$status" -eq 0 ]
+  [ "$output" = "all" ]
+}
+
+@test "log view: the log shown is the one for the agent selected, after a repaint" {
+  run panel_js "$LOG_VIEW_JS"'
+globalThis.VIEWS = [];
+click((cx) => p.select({ ...agent, address: "t2", name: "amy", rawName: "amy" }, cx));
+p.turns = [{ role: "assistant", id: "b0", text: "From Amy", ts: "" }];
+draw(); run1(); draw();
+console.log(globalThis.VIEWS.map((v) => v[1]).join("|"));'
+  [ "$status" -eq 0 ]
+  [ "$output" = "From Amy" ]
+}
+
+@test "log view: Stop on the Speaking line, and a row's Copy after Copy all, repaint the office too" {
+  run panel_js "$LOG_VIEW_JS"'
+const stopped = [];
+p.host.stopSpeaking = (cx) => { stopped.push(cx === initcx); };
+speaking = "scofield";
+globalThis.ON = {}; draw(); run1(); draw();
+click((cx) => globalThis.ON["panel-speak-stop:on_click"]({}, cx));
+click((cx) => p.copy("all", "x", cx));
+globalThis.REPAINTS = [];
+click((cx) => p.copy("m-a0", "y", cx));
+console.log(stopped.join(), globalThis.REPAINTS.join());'
+  [ "$status" -eq 0 ]
+  [ "$output" = "true office" ]
 }

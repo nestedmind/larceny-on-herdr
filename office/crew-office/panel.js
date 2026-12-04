@@ -4,12 +4,13 @@
 // state, step, note or turn changes, which is when herdr redraws the office, with no timer; the mic's
 // clock and the countdown to send what it heard are a one-shot timer each second, only while they run.
 
-import { div, image, svg } from "gpui-kit";
+import { View, div, image, svg } from "gpui-kit";
 import * as fs from "fs/promises";
 import { v_flex, h_flex, TextareaState, Textarea, TextView, ScrollHandle } from "gpui-base";
-import { terminals, exec, home, appHome } from "herdr";
+import { terminals, home, appHome } from "herdr";
 import { bustEl, iconEl } from "./draw.js";
 import { imagePath, photoDirs, placement, scanPhotos, squareOf, thumbsCall } from "./photos.js";
+import { exec } from "./programs.js";
 import { chipsFor, emojiFile, normalise, ownerHas, pngIsSize, pxFor, readStore, REACTIONS, seenId, stripReactionLines, toggleOwner, markTold, mergeStores, ownerWriteCall, withReactionLines } from "./reactions.js";
 import { activityDiff, avatarName, blockedCount, cardRows, clock, copyAll, displayName, copyText, ownerName, enterAction, feedRows, fetchKey, groupLog, markdownOf, parseTranscript, rowSpace, pushFeed, SEND_HINT, sendBlock, speaker, tellCall, tellError, rejectOutcome, tellOutcome, transcriptCall, viaMark, withPending, splitCode } from "./chat.js";
 import { landText, listenCall, MIC_MAX_MS, micError, micFace, SEND_AFTER_MS, voiceTrouble } from "./voice.js";
@@ -40,6 +41,21 @@ export function oneNewline(was, now) {
 }
 const MENU_W = 140, MENU_ROW = 28, MENU_PAD = 4; // the right-click menu: width, row height, padding
 const cap = (w) => (w ? w[0].toUpperCase() + w.slice(1) : w);
+
+// Building the log's rows is most of what the panel costs, and herdr draws a nested view again only when it is told
+// to. So the log is a view of its own, and an office that draws again (a walk, a mark, a clock) leaves it as it is
+// until something it shows has changed (see Panel.logEl).
+const LOGS = new Map(); // a log view's id (its prop) -> the panel it shows
+let logViews = 0;
+
+class ChatLog extends View {
+  init(props) { this.id = props && props.id; }
+  update(props) { this.id = props && props.id; }
+  render(cx) {
+    const panel = LOGS.get(this.id);
+    return panel ? panel.paintLog(cx) : div();
+  }
+}
 
 export class Panel {
   // host: { loh: () => path or undefined, terminal: (agent, cx) => void, typed: (cx) => void (a key in the message box) }
@@ -100,6 +116,54 @@ export class Panel {
                               // (blind: made without reading the file first, so it is merged into what the file holds)
     this.emojiAsked = false; // the six images have been looked at (once; see loadEmoji)
     this.emojiSrcs = new Map(); // emoji -> the path of its image, for each that is there and the right size; the rest are drawn as glyphs
+  }
+
+  // Make the log's view, with the context the office keeps from its init: herdr makes no view during a render.
+  retain(cx) {
+    this.acx = cx;
+    this.logId = `log-${++logViews}`;
+    LOGS.set(this.logId, this);
+    this.logView = cx.new(ChatLog, { id: this.logId });
+    this.logTheme = null;
+    this.logDrawn = null; // what the log showed when it was last drawn (logInputs)
+    this.logAsked = false; // a repaint of it is on its way
+  }
+
+  release() { LOGS.delete(this.logId); }
+
+  // Everything the log is drawn from. What is replaced when it changes is compared as it is; what is changed in place,
+  // or made anew on every ask, by its value. Anything chatLog comes to read belongs here, or it shows stale.
+  logInputs() {
+    const a = this.agent || {};
+    return [JSON.stringify(this.logTheme), this.address, a.name, a.rawName, this.turns, JSON.stringify(this.pending), this.owner, this.agentR,
+      this.photos, this.emojiSrcs, this.person(), this.width < 320, (this.host.speaking && this.host.speaking()) || "",
+      this.host.modName && this.host.modName(), this.logRows, this.loaded, this.hover, this.copied, this.codeHover,
+      this.logEnd === null]; // (null: the log is to be scrolled to its end again)
+  }
+
+  // The log's place in a render of the panel. A view cannot be told to draw from inside a render, so a task does it
+  // once this one is over. (Before its first drawing there is nothing to repaint: herdr draws a view it first shows.)
+  logEl() {
+    const drawn = this.logDrawn;
+    if (drawn && !this.logAsked && this.logInputs().some((v, i) => v !== drawn[i])) {
+      this.acx.timer.after(1, (c) => {
+        this.logAsked = false;
+        try { c.notify(this.logView); } catch (_) { /* the view was reloaded or closed */ }
+      });
+      this.logAsked = true;
+    }
+    return this.logView;
+  }
+
+  // A render of the log's own view. The office times it as it times its own (host.timed).
+  paintLog(cx) {
+    const draw = () => {
+      if (!this.agent) return div();
+      const el = this.chatLog(this.logTheme, { ...this.agent, name: displayName(this.agent.name) }, cx);
+      this.logDrawn = this.logInputs();
+      return el;
+    };
+    return this.host.timed ? this.host.timed(draw) : draw();
   }
 
   // The folder the reactions are kept in (`loh react --dir`, found by the office), "" when not known yet.
@@ -750,8 +814,11 @@ export class Panel {
   // Copy puts text on the clipboard and shows "Copied" on that row for COPIED_MS.
   copy(key, text, cx) {
     cx.write_to_clipboard(text);
+    const was = this.copied;
     this.copied = key;
     cx.notify();
+    // A row's Copy is clicked in the log's view; the "Copied" that Copy all showed is the office's to take down.
+    if (was === "all" && key !== "all") this.acx.notify();
     if (cx.timer) {
       cx.timer.after(COPIED_MS, (c) => {
         if (this.copied === key) this.copied = null;
@@ -811,6 +878,7 @@ export class Panel {
   }
 
   render(t, F, cx) {
+    this.logTheme = t;
     const raw = this.agent;
     const a = { ...raw, name: displayName(raw.name) };
     const color = a.status === "blocked" ? t.blocked : a.status === "working" ? t.working : a.status === "done" ? t.done : t.idle;
@@ -864,7 +932,7 @@ export class Panel {
       .on_key_down((e, c) => this.menuKey(e, c))
       .child(top)
       .child(tabs)
-      .child(this.tab === "chat" ? this.chatLog(t, a, cx) : this.activity(t))
+      .child(this.tab === "chat" ? this.logEl() : this.activity(t))
       .child(composer)
       .when(!!this.menu, (el) => el.child(this.menuView(t)));
   }
@@ -911,7 +979,8 @@ export class Panel {
       .child(div().text_color(t.accent).child("Speaking"))
       .child(h_flex().id("panel-speak-stop").px(6).rounded(4).border_1().border_color(t.border).text_color(t.muted)
         .cursor_pointer().hover((e) => e.bg(t.hover)).accessibility_label("Stop reading aloud")
-        .on_click((_e, c) => { c.stop_propagation(); this.host.stopSpeaking(c); })
+        // (The office owns the voice: its own context, as the click is in the log's view.)
+        .on_click((_e, c) => { c.stop_propagation(); this.host.stopSpeaking(this.acx); })
         .child("■ Stop"));
   }
 

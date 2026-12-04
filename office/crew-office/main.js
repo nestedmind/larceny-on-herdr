@@ -8,7 +8,7 @@
 
 import { View, div, image } from "gpui-kit";
 import { v_flex, h_flex, h_resizable, resizable_panel } from "gpui-base";
-import { terminals, panes, run, exec, appHome, notify, props, theme, settings, layout, shared, setShared, openOverlay, closeOverlay, focused, window as appWindow } from "herdr";
+import { terminals, panes, run, appHome, notify, props, theme, settings, layout, shared, setShared, openOverlay, closeOverlay, focused, window as appWindow } from "herdr";
 import { OFFICE_PING_MS, RENDER_SLOW_MS, newRenders, renderBegan, renderEnded, rendersArg, confettiPieces, pingCall, newToasts, toastStep, toastDismiss, toastPhase, TOAST_SLIDE_MS, seededRand, rallyOf, standLook, MATT_SEAT_HOLD, mattSeatedAt, restAt, screensSeen, screenAtRest, snapStay, LIGHTS_KEY, LIGHTS_SEEN_KEY, lightsFrom, lightsSignal, lightsValue, chimeSignal, chimeCall, chimePlayCall, cheerDone, PAD, TYPING_HOLD, aspectOf, doArgs, findNode as findNodeById, entryFor, floorKey, focusArrived, idleMinutesOf, mattTypingAt, newMemory, pickIdleMs, recoveryFor, chatGone, clampPanelW, crewOf, fullTerminalOverlay, termId, modNameOf, modScanCall, resolveModName, holdersAcquire, holdersRelease, panelWidthKey, PANEL_MIN, serialQueue, settingsCall, termHeld, fitScale, fullscreenPlan, restoreSteps, stageBg, layoutCrew, legsOf, prsCall, PRS_EVERY_MS, REPOS_EVERY_MS, lockCall, nextGoal, officePane, pathTo, pickWorkspace, posAt, repoNames, reposCall, crewCall, namesOf, reactDirCall, reactDirOf, stackTags, stageSize, startCall, startPlan, unlockCall, walkChain, WALK_SPEED, workspaceDir, mattOutOf, backCall, hiddenAt, mattOutStep } from "./crew.js";
 import { speakingSignal, stopSpeakingCall, listenCall, VOICE_PING_MS, voiceCall, voiceSignal, listeningSignal, listeningCall, listeningMark, listeningError, wakeMarks, markOf, outcomeHold } from "./voice.js";
 
@@ -19,6 +19,7 @@ import { BLOCKED, PAL, SLOTS, ball, confettiEls, dogEls, figureBox, floorLayer, 
 import { imagePath } from "./photos.js";
 import * as fs from "fs/promises";
 import { Panel } from "./panel.js";
+import { exec, renderBegins, renderEnds } from "./programs.js";
 
 // How long one render may spend building a big layer's paths before it carries on in the next one.
 // herdr stops a render at about 50 ms, so a render that built everything at once was cut off.
@@ -234,7 +235,8 @@ export default class CrewOffice extends View {
     this.splitW = 0; // the resizable group's own width, once measured
     this.termOpen = false; // a full-terminal window of this copy is open
     this.termWin = null; // the one this copy opened: { id, agent, loh, at, seen }
-    this.panel = new Panel({ loh: () => (props() || {}).loh, terminal: (a, cx) => this.open(a, cx), fullTerminal: (a, cx) => this.fullTerminal(a, cx), busy: () => this.termOpen, keyboardElsewhere: () => !this.hasKeyboard(), photos: () => (props() || {}).photos, typed: (cx) => this.typed(cx), width: () => this.panelW, person: () => (this.names && this.names.person) || "", reactDir: () => this.reactDir, emojiScale: () => (props() || {}).emojiScale, modName: () => MOD, speaking: () => this.speaking, stopSpeaking: (cx) => this.stopSpeaking(cx) });
+    this.panel = new Panel({ loh: () => (props() || {}).loh, terminal: (a, cx) => this.open(a, cx), fullTerminal: (a, cx) => this.fullTerminal(a, cx), busy: () => this.termOpen, keyboardElsewhere: () => !this.hasKeyboard(), photos: () => (props() || {}).photos, typed: (cx) => this.typed(cx), width: () => this.panelW, person: () => (this.names && this.names.person) || "", reactDir: () => this.reactDir, emojiScale: () => (props() || {}).emojiScale, modName: () => MOD, speaking: () => this.speaking, stopSpeaking: (cx) => this.stopSpeaking(cx), timed: (draw) => this.timed(draw) });
+    this.panel.retain(cx);
   }
 
   // Whether the keyboard is on the office's own pane now: not on a terminal, an agent block or any other pane. When
@@ -559,6 +561,7 @@ export default class CrewOffice extends View {
       return;
     }
     FLOORS.delete(this.floorId);
+    if (this.panel) this.panel.release();
     // A recording must not run on with no office to show it. The words are dropped: there is no box left for them.
     // Started before any await, so it goes out on a quit too.
     if (this.panel) this.panel.holdSend(); // and nothing it heard is sent
@@ -1075,13 +1078,19 @@ export default class CrewOffice extends View {
     });
   }
 
-  // Every render is timed. herdr stops one at about 50 ms and keeps the last good frame, so a render that began and
+  // Every render is timed, the office's own and its chat log's (panel.js). herdr stops one at about 50 ms and keeps the last good frame, so a render that began and
   // never came back here is found when the next one begins. The counts go to loh with each ping, for `loh loadtest`;
-  // a slow or a cut-off render also gets a line in herdr's log.
+  // a slow or a cut-off render also gets a line in herdr's log. A program it asks for starts once it is over (programs.js).
   render(cx) {
     if (this.termBar) return this.renderTermBar();
+    return this.timed(() => this.draw(cx));
+  }
+
+  timed(draw) {
     if (renderBegan(this.renders, Date.now())) console.error("office render: the one before did not finish");
-    const el = this.draw(cx);
+    renderBegins(this.acx.timer);
+    const el = draw();
+    renderEnds();
     const ms = renderEnded(this.renders, Date.now());
     if (ms >= RENDER_SLOW_MS) console.error(`office render: ${ms} ms`);
     return el;

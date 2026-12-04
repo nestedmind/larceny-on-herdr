@@ -65,7 +65,7 @@ export const window = () => ({ fullscreen: false });
 export const focused = () => globalThis.FOCUS || null;
 EOF
   echo '{"type":"module"}' > "$d/package.json"
-  for f in crew draw panel chat photos reactions voice voicespop main; do sed -E 's#from "\./([a-z]+)\.js"#from "./\1.mjs"#' "$(mod_dir)/$f.js" > "$d/$f.mjs"; done
+  for f in crew draw panel chat photos reactions voice voicespop programs main; do sed -E 's#from "\./([a-z]+)\.js"#from "./\1.mjs"#' "$(mod_dir)/$f.js" > "$d/$f.mjs"; done
   cat > "$d/run.mjs" <<EOF
 const { default: Office } = await import("./main.mjs");
 const timers = [];
@@ -87,7 +87,10 @@ const strictCx = () => {
   return s;
 };
 const fresh = () => { office = new Office({}, cx); office.init({}, cx); office.size = { width: 1990, height: 1000 }; office.measured = true; timers.length = 0; return office; };
-const render = () => { const s = strictCx(); try { return office.render(s.cx); } finally { s.alive = false; } };
+// The programs a render asked for start from a task of their own (programs.js), which herdr runs as soon as the
+// render is over: render() runs it too, and renderOnly() leaves it waiting.
+const renderOnly = () => { const s = strictCx(); try { return office.render(s.cx); } finally { s.alive = false; } };
+const render = () => { try { return renderOnly(); } finally { for (const t of timers.filter((x) => x.fn.name === "startWaiting")) { timers.splice(timers.indexOf(t), 1); t.fn(cx); } } };
 // A clock a test moves by hand: the hold before a walk and the time a walk has run are read from Date.now.
 let clock = 1e12;
 Date.now = () => clock;
@@ -2973,4 +2976,55 @@ bar.render(cx);
 console.log(bar.renders === undefined);'
   [ "$status" -eq 0 ] || { echo "$output"; return 1; }
   [ "$output" = "true" ]
+}
+
+# herdr starts a program with a fork of the whole app, and the script engine stalls while it runs: a render that starts
+# one loses most of its 50 ms. So no program is started during a render.
+@test "a render starts no program: its loh calls start from a timer once it has returned" {
+  run office_js '
+let rendering = false;
+const started = [];
+globalThis.EXEC_HOOK = (c, a) => { started.push([a[0], rendering]); return new Promise(() => {}); };
+fresh();
+globalThis.TERMS = globalThis.TERMS.map((t) => ({ ...t, cwd: "/work", labels: { ...t.labels, pr: t.name === "sheba" ? "7" : "" } }));
+office.panel.select(office.crewNow.find((a) => a.name === "scofield") || { address: "tscofield", name: "scofield", rawName: "scofield", cwd: "/work", status: "working" }, cx);
+const before = started.length;
+rendering = true; renderOnly(); rendering = false;
+const during = started.length - before;
+for (const t of timers.splice(0)) if (t.ms <= 1) t.fn(cx);
+const names = new Set(started.map((s) => s[0]));
+console.log(during, started.some((s) => s[1]), ["office-ping", "status", "transcript"].every((n) => names.has(n)));'
+  [ "$status" -eq 0 ]
+  [ "$output" = "0 false true" ]
+}
+
+@test "a program a cut-off render asked for is still started" {
+  run office_js '
+const started = [];
+globalThis.EXEC_HOOK = (c, a) => { started.push(a[0]); return new Promise(() => {}); };
+fresh();
+globalThis.TERMS = globalThis.TERMS.map((t) => ({ ...t, cwd: "/work" }));
+office.panel.render = () => { throw new Error("interrupted"); };
+office.panel.select({ address: "tscofield", name: "scofield", rawName: "scofield", cwd: "/work", status: "working" }, cx);
+const before = started.length;
+try { renderOnly(); } catch (e) { console.log(e.message); }
+const during = started.length - before;
+for (const t of timers.splice(0)) if (t.ms <= 1) t.fn(cx);
+console.log(during, started.includes("office-ping"));'
+  [ "$status" -eq 0 ]
+  [ "${lines[0]}" = "interrupted" ]
+  [ "${lines[1]}" = "0 true" ]
+}
+
+@test "the chat log's own renders are in the office's counts, beside the office's" {
+  run office_js '
+fresh();
+office.panel.select({ address: "tscofield", name: "scofield", rawName: "scofield", cwd: "/work", status: "working", role: "coordinator" }, cx);
+const n = office.renders.n;
+render();
+const office1 = office.renders.n - n;
+office.panel.logView.inst.render(cx);
+console.log(office1, office.renders.n - n);'
+  [ "$status" -eq 0 ]
+  [ "$output" = "1 2" ]
 }
