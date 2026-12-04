@@ -261,3 +261,67 @@ PY
   kill -KILL "$listener"
   wait_for 5 test -z "$(pgrep -f "$PLUGIN_TREE/lib/loh/wake_worker.py")"
 }
+
+# The window in which audio is kept ends when the new worker is ready (#246 r2).
+@test "after an abandoned transcription, audio the listener falls behind on is dropped again" {
+  : >"$D/hang"
+  export LOH_WAKE_BACKLOG=0.3
+  heard "blah blah blah"
+  # Then a detector that takes 0.1 s a frame, three times what a frame lasts.
+  plan "say 1 3" "quiet 3.5" "sh sleep 1; echo 0.1 >$D/slow-vad" hold
+  loh_v wake-word on
+  wait_for 10 grep -q ' the transcriber is ready again, ' "$WS/.loh/wake/log"
+  wait_for 10 test -e "$D/slow-vad"
+  # From here on: what was dropped before is of the time of the abandoned look.
+  local before
+  before="$(wc -l <"$WS/.loh/wake/log")"
+  dropped_since() { tail -n "+$(($1 + 1))" "$WS/.loh/wake/log" | grep -q ' dropped [0-9.]* s of audio: '; }
+  wait_for 10 dropped_since "$before" || { wake_log; return 1; }
+}
+
+@test "a steady spell of dropping says so every few seconds, not for every batch" {
+  export LOH_WAKE_BACKLOG=0.3
+  plan "sh echo 0.1 >$D/slow-vad" hold
+  loh_v wake-word on
+  wait_for 10 grep -q ' dropped ' "$WS/.loh/wake/log"
+  sleep 3
+  [ "$(grep -c ' dropped ' "$WS/.loh/wake/log")" -le 2 ] || { wake_log; return 1; }
+}
+
+@test "the deadlines stop growing once the shortest is at its limit, and are back at the usual one in as many steps" {
+  echo 60 >"$D/slow"
+  export LOH_WAKE_QUICK_DEADLINE=0.2 LOH_WAKE_PATIENCE_MAX=0.8 LOH_WAKE_PATIENCE_FOR=1
+  heard "blah blah blah" "Amy, the second."
+  plan "speaking scofield" "say 1 9" "quiet 1" "hush" "sh until [ -e $D/go ]; do sleep 0.1; done" "say 1 3" "quiet 3.5" hold
+  loh_v wake-word on
+  wait_for 15 grep -q ' number 5, the deadlines are 4 times longer for now$' "$WS/.loh/wake/log" || { wake_log; return 1; }
+  ! grep -q 'are 8 times longer' "$WS/.loh/wake/log"
+  rm "$D/slow"
+  sleep 3.5
+  # Two steps down in two "minutes": a look that hangs now is ended at 0.2 s.
+  : >"$D/hang"
+  : >"$D/go"
+  wait_for 15 grep -q ' abandoned after 0\.[23] s .*, the deadlines are 2 times longer for now$' "$WS/.loh/wake/log" || { wake_log; return 1; }
+}
+
+# `loh watch` and a listener that starts and then fails: resume returns 0 each
+# time, and each start loads the models (#246 r2).
+@test "watch starts a listener that cannot stay up less and less often" {
+  cp "$REPO_ROOT/lib/loh/watch.sh" "$REPO_ROOT/lib/loh/chime.sh" "$PLUGIN_TREE/lib/loh/"
+  fake hc <<'SH'
+case "$1" in
+  events) read -r -t 6 _ <> <(:) ;;
+  ls) cat "$D/ls.json" ;;
+  get) cat "$D/get-$2.json" 2>/dev/null || exit 11 ;;
+esac
+SH
+  echo on >"$WS/.loh/wake-word"
+  mkdir -p "$WS/.loh/wake"
+  : >"$D/record-fails" # the microphone is gone: each start loads, then fails
+  LOH_WATCH_WAKE_EVERY=0.3 LOH_WATCH_RESTARTS=0 LOH_WAKE_START_WAIT=1 run loh_v watch demo
+  [ "$(cat "$WS/.loh/wake/why")" = no-mic ]
+  # As watch starts, then after 0.3, 0.6, 1.2 and 2.4 s: not every 0.3 s.
+  local n
+  n="$(wc -l <"$D/record.log")"
+  ((n >= 3 && n <= 6)) || { echo "$n starts"; echo "$output"; return 1; }
+}

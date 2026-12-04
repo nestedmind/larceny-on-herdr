@@ -670,22 +670,27 @@ class Ears:
         self.patience = 1  # how many times longer the deadlines are (see above)
         self.abandoned = None  # when a transcription was last abandoned,
         self.count = 0  # and how many have been
-        self.spared = None  # since when audio is not dropped as backlog (lose)
+        self.spared = None  # (from, to): audio of then is not dropped as backlog (lose)
 
     def start(self):
         self.life += 1
         self.ready, self.started = False, time.monotonic()
         argv = [a + "-%d" % self.life if a.startswith("--unit=") else a for a in self.argv]
-        self.worker = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+        self.worker = subprocess.Popen(
+            argv,
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            env=dict(os.environ, LOH_WAKE_LISTENER=str(os.getpid())),  # see wake_worker.py
+        )
         threading.Thread(target=self.read, args=(self.worker, self.life), daemon=True).start()
 
     def read(self, worker, life):
         for line in worker.stdout:
             try:
-                self.answers.put((life, json.loads(line)))
+                self.answers.put((life, json.loads(line), time.monotonic()))
             except ValueError:
                 pass
-        self.answers.put((life, None))
+        self.answers.put((life, None, time.monotonic()))
 
     def stop(self):
         if self.worker and self.worker.poll() is None:
@@ -750,29 +755,30 @@ class Ears:
             waiting = wait_for is not None and not wait_for.done
             try:
                 if waiting:
-                    life, answer = self.answers.get(timeout=min(due - now, 1.0))
+                    life, answer, at = self.answers.get(timeout=min(due - now, 1.0))
                 else:
-                    life, answer = self.answers.get_nowait()
+                    life, answer, at = self.answers.get_nowait()
             except queue.Empty:
                 if waiting:
                     continue
                 return
             if life == self.life:
-                self.answer(answer)
+                self.answer(answer, at)
 
     def wait_ready(self):
         while not self.ready:
             due = self.due()
             try:
-                life, answer = self.answers.get(timeout=max(0.0, due - time.monotonic()))
+                life, answer, at = self.answers.get(timeout=max(0.0, due - time.monotonic()))
             except queue.Empty:
                 raise EngineError("the transcriber did not start in time")
             if life == self.life:
                 if answer is None:
                     raise EngineError("the transcriber stopped as it started")
-                self.answer(answer)
+                self.answer(answer, at)
 
-    def answer(self, answer):
+    def answer(self, answer, at):
+        """Take one answer of the worker, read off its pipe at `at`."""
         a = self.flying
         if answer is None:  # the worker is gone
             self.fails = 0 if self.ready else self.fails + 1
@@ -786,7 +792,9 @@ class Ears:
                 raise EngineError(answer.get("error", "the engine did not load"))
             self.ready, self.fails = True, 0
             if self.life > 1:
-                log("the transcriber is ready again, after %.1f s" % (time.monotonic() - self.started))
+                log("the transcriber is ready again, after %.1f s" % (at - self.started))
+            if self.spared:
+                self.spared = (self.spared[0], at)
         elif "error" in answer:
             raise EngineError(answer["error"])
         elif a is not None:
@@ -802,12 +810,23 @@ class Ears:
     def lose(self, a):
         """The worker is gone, and what it had has no words. The time that
         took, and a new worker's load, is not Matt's doing: what he said from
-        then on is not dropped as backlog (main)."""
-        self.spared = time.monotonic()
+        then until the new worker is ready is not dropped as backlog (kept).
+        What comes after that is, as before."""
+        since = time.monotonic()
         if a is not None:
             a.lost = a.done = True
             self.flying = None
-            self.spared = a.sent
+            since = a.sent
+        if self.spared and self.spared[1] is None:
+            since = min(since, self.spared[0])  # a worker that died as it loaded
+        self.spared = (since, None)
+
+    def kept(self, at):
+        """True for audio of time `at` that is not to be dropped as backlog."""
+        if not self.spared:
+            return False
+        since, until = self.spared
+        return at >= since and (until is None or at <= until)
 
     def abandon(self):
         """The deadline passed: end the worker and start another."""
@@ -815,8 +834,13 @@ class Ears:
         if a is None:
             raise EngineError("the transcriber did not start in time")
         now = time.monotonic()
-        self.patient()
-        self.patience, self.abandoned, self.count = self.patience * PATIENCE, now, self.count + 1
+        # No longer than makes the shortest deadline PATIENCE_MAX: more would
+        # only take longer to come back down.
+        quick = float(os.environ.get("LOH_WAKE_QUICK_DEADLINE", QUICK_DEADLINE))
+        most = float(os.environ.get("LOH_WAKE_PATIENCE_MAX", PATIENCE_MAX))
+        if quick * self.patient() < most:
+            self.patience *= PATIENCE
+        self.abandoned, self.count = now, self.count + 1
         log(
             "transcription abandoned after %.1f s (%.1f s of audio): number %d, the deadlines are %d times longer for now"
             % (now - a.sent, a.seconds, self.count, self.patience)
@@ -1368,28 +1392,54 @@ def main():
             log("listening")
             threading.Thread(target=watch, daemon=True).start()
             item = heard.get()
+            dropped = behind = since = latest = 0
+
+            def said(dropped, behind):
+                log("dropped %.1f s of audio: %.1f s behind with no message being heard"
+                    % (dropped * FRAME_SAMPLES / RATE, behind))
+
+            def following():
+                """The next frame. What was dropped is said after a second
+                without one, also when no frame comes."""
+                nonlocal dropped
+                if dropped:
+                    try:
+                        return heard.get(timeout=1)
+                    except queue.Empty:
+                        said(dropped, behind)
+                        dropped = 0
+                return heard.get()
+
             while item is not None:
                 # With no message being heard, what is far behind is not worth
                 # hearing late: it is dropped, so the listener is at the
                 # microphone again at once. Not what came while a worker was
-                # held on what it never answered, or since, while another
-                # loaded (Ears.lose): what Matt said meanwhile is heard.
-                behind, dropped = time.monotonic() - item[5], 0
+                # held on what it never answered and while another loaded
+                # (Ears.lose): what Matt said meanwhile is heard.
+                ears.take()  # what the worker said meanwhile: that it is ready, or gone
+                was = dropped
                 while (
                     item is not None
                     and listener.idle()
                     and time.monotonic() - item[5] > backlog
-                    and (ears.spared is None or item[5] < ears.spared)
+                    and not ears.kept(item[5])
                 ):
-                    item, dropped = heard.get(), dropped + 1
-                if dropped:
-                    log("dropped %.1f s of audio: %.1f s behind with no message being heard"
-                        % (dropped * FRAME_SAMPLES / RATE, behind))
+                    if not dropped:
+                        behind, since = time.monotonic() - item[5], time.monotonic()
+                    dropped, latest = dropped + 1, time.monotonic()
+                    item = following()
+                # One line for a spell of it, and one every few seconds of a long one.
+                if dropped and (time.monotonic() - latest >= 1 or time.monotonic() - since >= LATE_EVERY):
+                    said(dropped, behind)
+                    dropped = 0
+                if dropped != was:
                     continue
                 pace.take(item[5])
                 listener.feed(*item)
                 pace.done()
-                item = heard.get()
+                item = following()
+            if dropped:
+                said(dropped, behind)
             listener.end()
             pace.look()  # a listener that was behind says it has caught up
         except Exception as e:  # the engine, after an upgrade or on bad input

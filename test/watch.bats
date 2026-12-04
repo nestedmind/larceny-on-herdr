@@ -934,9 +934,10 @@ office_is_open() {
   [ ! -e "$D/wake.log" ]
 }
 
-@test "watch waits twice as long after each start of the listener that fails" {
+@test "watch waits twice as long after each start of a listener that is down again at the next look" {
   echo on >"$LOH_WORKSPACE/.loh/wake-word"
-  printf 'printf "%%s\\n" "$*" >>"$D/wake.log"\nexit 1\n' >"$PLUGIN_TREE/lib/loh/wake-word.sh"
+  # resume returns 0 before the listener knows whether it can listen.
+  printf 'printf "%%s\\n" "$*" >>"$D/wake.log"\n' >"$PLUGIN_TREE/lib/loh/wake-word.sh"
   sed -i 's|^  events)$|  events)\n    read -r -t 2 _ <> <(:)|' "$BIN/hc"
   LOH_WATCH_WAKE_EVERY=0.1 LOH_WATCH_RESTARTS=0 run_watch
   [ "$status" -eq 0 ]

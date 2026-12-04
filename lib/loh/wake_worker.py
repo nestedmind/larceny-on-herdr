@@ -26,12 +26,13 @@ def die_with_parent():
     """A listener that is killed has no chance to end its worker: the kernel
     does (Linux: PR_SET_PDEATHSIG). Elsewhere the worker ends when its current
     request does, at the end of its input."""
-    parent = os.getppid()
     try:
         ctypes.CDLL(None, use_errno=True).prctl(1, signal.SIGKILL)
     except (OSError, AttributeError):
         return
-    if os.getppid() != parent:  # it went between the two
+    # The listener may have gone before that was asked for: it says who it is.
+    listener = os.environ.get("LOH_WAKE_LISTENER", "")
+    if listener.isdigit() and os.getppid() != int(listener):
         os._exit(0)
 
 

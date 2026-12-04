@@ -44,6 +44,9 @@ class Engine:
     def speech_prob(self, frame):
         if os.path.exists(D + "/vad-fails"):
             raise RuntimeError("the detector's inputs changed")
+        if os.path.exists(D + "/slow-vad"):  # a detector that takes its time
+            with open(D + "/slow-vad") as f:
+                time.sleep(float(f.read()))
         return 1.0 if array.array("h", frame)[0] else 0.0
 
     def transcribe(self, pcm, hotwords="", final=False):
