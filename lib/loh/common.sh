@@ -422,8 +422,10 @@ start_and_prompt() {
 #                           builds, review helpers), one scope each. Capped
 #                           at LOH_BATCH_QUOTA (200%: two threads' worth), each
 #                           scope at LOH_BATCH_SCOPE_QUOTA (half the class's),
-#                           and at a fifth of the usual weight when CPUs are
-#                           short.
+#                           but the reviewer's at LOH_BATCH_REVIEWER_QUOTA (the
+#                           whole of it: its helpers run whole suites, and it
+#                           is one scope), and at a fifth of the usual weight
+#                           when CPUs are short.
 #   voice  loh_voice.slice  what makes and hears voices. Capped at
 #                           LOH_VOICE_QUOTA (400%), at the usual weight.
 #
@@ -450,17 +452,25 @@ _class_off() {
   printf 'loh: resource classes are off (%s): coders, reviewers and voices run with no CPU cap\n' "$1" >&2
 }
 
-# class_rules <class>: set CLASS_SLICE, CLASS_RULES (systemd properties of the
-# slice) and CLASS_SCOPE_RULES (of each scope in it) for that class, or die.
+# class_rules <class> [half|whole]: set CLASS_SLICE, CLASS_RULES (systemd
+# properties of the slice) and CLASS_SCOPE_RULES (of a scope in it) for that
+# class, or die. A batch scope has half the class's cap, or with `whole` (the
+# reviewer) all of it.
 class_rules() {
-  local quota each
+  local quota each share="${2:-half}"
+  [[ "$share" == half || "$share" == whole ]] || die "a scope's share is half or whole, got: $share"
   CLASS_SCOPE_RULES=()
   case "$1" in
     batch)
       quota="${LOH_BATCH_QUOTA:-200%}"
       [[ "$quota" =~ ^[1-9][0-9]*%$ ]] || die "LOH_BATCH_QUOTA must be a percentage like 200%, got: $quota"
-      each="${LOH_BATCH_SCOPE_QUOTA:-$((${quota%\%} / 2))%}"
-      [[ "$each" =~ ^[1-9][0-9]*%$ ]] || die "LOH_BATCH_SCOPE_QUOTA must be a percentage like 100%, got: $each"
+      if [[ "$share" == whole ]]; then
+        each="${LOH_BATCH_REVIEWER_QUOTA:-$quota}"
+        [[ "$each" =~ ^[1-9][0-9]*%$ ]] || die "LOH_BATCH_REVIEWER_QUOTA must be a percentage like 200%, got: $each"
+      else
+        each="${LOH_BATCH_SCOPE_QUOTA:-$((${quota%\%} / 2))%}"
+        [[ "$each" =~ ^[1-9][0-9]*%$ ]] || die "LOH_BATCH_SCOPE_QUOTA must be a percentage like 100%, got: $each"
+      fi
       CLASS_RULES=(CPUWeight=20 "CPUQuota=$quota")
       CLASS_SCOPE_RULES=("CPUQuota=$each")
       ;;
@@ -483,15 +493,16 @@ class_why_off() {
   fi
 }
 
-# class_argv <class> <name>: set CLASS_ARGV to the words that, put before a
-# command, start it in a new scope of that class named for <name>; empty when
+# class_argv <class> <name> [half|whole]: set CLASS_ARGV to the words that, put
+# before a command, start it in a new scope of that class named for <name>,
+# with that share of the class's cap (class_rules); empty when
 # the classes are off, so the command then runs as it is. The class's rule is
 # set on its slice each time (it takes a few milliseconds), which is also how
 # a session with no user manager is found.
 class_argv() {
   local class="$1" name="$2" why rule
   CLASS_ARGV=()
-  class_rules "$class"
+  class_rules "$class" "${3:-half}"
   [[ "$name" =~ ^[A-Za-z0-9_.-]+$ ]] || die "a scope cannot be named: $name"
   why="$(class_why_off)"
   if [[ -n "$why" ]]; then

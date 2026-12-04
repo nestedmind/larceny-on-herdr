@@ -14,7 +14,7 @@ setup() {
   D="$BATS_TEST_TMPDIR/fake"
   mkdir -p "$BIN" "$D" "$BATS_TEST_TMPDIR/run"
   export D LOH_CLASSES=on XDG_RUNTIME_DIR="$BATS_TEST_TMPDIR/run"
-  unset LOH_BATCH_QUOTA LOH_BATCH_SCOPE_QUOTA LOH_VOICE_QUOTA
+  unset LOH_BATCH_QUOTA LOH_BATCH_SCOPE_QUOTA LOH_BATCH_REVIEWER_QUOTA LOH_VOICE_QUOTA
   fake systemctl <<'SH'
 printf '%s\n' "$*" >>"$D/systemctl.log"
 [[ ! -e "$D/no-manager" ]] || { echo "Failed to connect to bus: No medium found" >&2; exit 1; }
@@ -68,6 +68,22 @@ without() {
   LOH_BATCH_SCOPE_QUOTA=lots run --separate-stderr class_argv batch sucre
   [ "$status" -eq 1 ]
   [[ "$stderr" == *"LOH_BATCH_SCOPE_QUOTA must be a percentage like 100%, got: lots"* ]]
+}
+
+# The reviewer's helpers run whole suites and it is one scope, so it may use the class's whole cap.
+@test "a scope asked for as whole has the class's cap, or LOH_BATCH_REVIEWER_QUOTA" {
+  class_argv batch amy whole
+  [ "${CLASS_ARGV[7]}" = "CPUQuota=200%" ]
+  LOH_BATCH_QUOTA=350% class_argv batch amy whole
+  [ "${CLASS_ARGV[7]}" = "CPUQuota=350%" ]
+  LOH_BATCH_REVIEWER_QUOTA=150% class_argv batch amy whole
+  [ "${CLASS_ARGV[7]}" = "CPUQuota=150%" ]
+  LOH_BATCH_REVIEWER_QUOTA=all run --separate-stderr class_argv batch amy whole
+  [ "$status" -eq 1 ]
+  [[ "$stderr" == *"LOH_BATCH_REVIEWER_QUOTA must be a percentage like 200%, got: all"* ]]
+  run --separate-stderr class_argv batch amy most
+  [ "$status" -eq 1 ]
+  [[ "$stderr" == *"a scope's share is half or whole, got: most"* ]]
 }
 
 @test "the voice class is capped and keeps the usual weight, and its scopes have no cap of their own" {
@@ -153,7 +169,7 @@ EOF2
   [ "$status" -eq 0 ] || { echo "$output"; return 1; }
   diff <(printf '%s\n' "$output") - <<'EOF2'
 classes on
-batch loh_batch.slice weight 20 cap 200% each scope 100% scopes 2
+batch loh_batch.slice weight 20 cap 200% each scope 100% reviewer 200% scopes 2
 voice loh_voice.slice weight default cap 400% scopes 0
 EOF2
 }
