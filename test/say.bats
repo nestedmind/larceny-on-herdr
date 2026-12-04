@@ -398,6 +398,17 @@ spoken_recorder() {
   [ ! -e "$LOH_WORKSPACE/.loh/thinking/amy" ]
 }
 
+@test "a spoken message that finally fails closes the conversation with that agent, and no other" {
+  spoken_recorder
+  printf '{"state":"finished","status":null,"labels":{}}\n' >"$HC_DIR/get.json"
+  echo scofield >"$LOH_WORKSPACE/.loh/conversation"
+  LOH_SAY_SPEAK_FAILURE=1 LOH_SAY_WORKER=1 run --separate-stderr "$LOH" say amy hi
+  [ "$(cat "$LOH_WORKSPACE/.loh/conversation")" = scofield ]
+  echo amy >"$LOH_WORKSPACE/.loh/conversation"
+  LOH_SAY_SPEAK_FAILURE=1 LOH_SAY_WORKER=1 run --separate-stderr "$LOH" say amy hi
+  [ ! -e "$LOH_WORKSPACE/.loh/conversation" ]
+}
+
 @test "with LOH_SAY_SPEAK_FAILURE any other final failure says the message did not arrive" {
   spoken_recorder
   printf '{"state":"finished","status":null,"labels":{}}\n' >"$HC_DIR/get.json"

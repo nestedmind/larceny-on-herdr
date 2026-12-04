@@ -98,4 +98,8 @@ done
 
 [[ -n "${HC_TERMINAL_ID:-}" ]] || die "HC_TERMINAL_ID is not set; loh card works only inside a herdr terminal"
 need hc
+# Matt has left: the wake word's conversation closes.
+if [[ " ${pairs[*]} " == *" matt=out "* ]] && root="$(workspace_root 2>/dev/null)"; then
+  conversation_end "$root"
+fi
 hc label "$HC_TERMINAL_ID" "${pairs[@]}"

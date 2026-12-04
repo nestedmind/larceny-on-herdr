@@ -6,8 +6,12 @@ speech that starts with a crew name is kept: it gets a chime, is recorded until
 a pause, transcribed whole and sent to that agent. The audio is only ever in
 memory, and nothing said is written to the log.
 
+A message sent opens a conversation with that agent (see Conversation): until it
+closes, speech without a name is kept too, and goes to that agent.
+
 While an agent's voice plays (or `loh listen` records, and for TAIL after
-either), nothing is sent; the only thing acted on is "<name>, stop".
+either), nothing is sent; all that is acted on is what stops the voice: "stop",
+"<name>, stop", or the name of the agent speaking.
 
 The detector and the transcriber come from the engine, a Python file with a
 class Engine (wake_engine.py; LOH_WAKE_ENGINE names another one, used by
@@ -52,6 +56,9 @@ QUIET = frames(0.3)  # a pause this long means Matt is not mid-word
 ECHO_PAUSE = frames(0.6)
 ECHO_MAX = frames(4)  # a long voice is looked at in pieces of this length,
 ECHO_KEEP = frames(2)  # each starting with the end of the one before
+WINDOW = 30  # seconds of quiet that close a conversation, unless Matt set another
+WINDOW_MAX = 120  # the longest he may set (`loh wake-word conversation`); 0 is off
+THINKING_MAX = 900  # seconds a thinking mark counts, as thinking_names (common.sh)
 
 MARK = "\U0001f399"  # the studio microphone that starts a spoken message
 
@@ -78,6 +85,7 @@ NOT_NAMES = {"sure", "shea", "scare", "score", "sucks", "shaba", "she"}
 
 CANCEL = {"cancel", "cancel that", "cancel it"}
 STOP = {("stop",), ("stop", "stop")}
+END = {"thanks", "thank you", "thats all", "bye"}  # they close a conversation
 
 
 def plain(word):
@@ -157,12 +165,55 @@ def is_stop(message):
     return tuple(w for w in (plain(w) for w in message.split()) if w) in STOP
 
 
+def phrase(text):
+    """The text as its words alone, with no punctuation or capitals."""
+    return " ".join(w for w in (plain(w) for w in text.split()) if w)
+
+
+def is_end(message):
+    """An end phrase, said as the whole message."""
+    return phrase(message) in END
+
+
+def is_snippet(message):
+    """Fewer than two words: more likely a noise than something said to anyone."""
+    return sum(1 for w in message.split() if re.search(r"\w", w)) < 2
+
+
+def only_stop(message):
+    """Nothing but "stop", however often."""
+    return set(phrase(message).split()) == {"stop"}
+
+
+def words_of(text):
+    """The words of a text that is read aloud, split at all that a voice does not
+    say ("non-stop", "scofield-ns") and without a possessive's ending."""
+    return [re.sub(r"['’]s$", "", w, flags=re.I) for w in re.findall(r"[A-Za-z0-9]+(?:['’][A-Za-z]+)?", text)]
+
+
+def says_name(text, name, names):
+    """True when that agent's name is anywhere in the text."""
+    words = text.split()
+    return any((name_at(words, i, names) or ("",))[0] == name for i in range(len(words)))
+
+
+def reads_name(text, name, names):
+    """True when a voice reading the text would say that name. It is taken
+    broadly, as the transcriber may hear it with any punctuation."""
+    words = words_of(text)
+    return any(
+        says_name(" ".join(words[i : i + took - 1] + [words[i + took - 1] + ","]), name, names)
+        for took in (1, 2)
+        for i in range(len(words) - took + 1)
+    )
+
+
+def reads_stop(text):
+    return "stop" in (w.lower() for w in words_of(text))
+
+
 def is_cancel(message):
     """Cancel said first, or as a sentence of its own at the end."""
-
-    def phrase(s):
-        return " ".join(w for w in (plain(w) for w in s.split()) if w)
-
     sentences = [s for s in re.split(r"[.!?]+", message) if phrase(s)]
     if not sentences:
         return False
@@ -296,6 +347,48 @@ class Crew:
         else:
             self.remove(path)
 
+    # .loh/conversation, "<name>", while a conversation is open: the office keeps
+    # the ear on that agent, and whoever removes the file closes it (`loh card
+    # matt=out`, `loh wake-word off`, a queued `loh say` that fails).
+    def conversation(self, name):
+        path = os.path.join(self.root, ".loh", "conversation")
+        if name:
+            self.write(path, name + "\n")
+        else:
+            self.remove(path)
+
+    def conversation_with(self):
+        return self.read(os.path.join(self.root, ".loh", "conversation"))
+
+    def window(self):
+        """The seconds of quiet that close a conversation, 0 for no conversations:
+        <workspace>/.loh/wake-conversation, read as it is needed."""
+        try:
+            seconds = float(self.read(os.path.join(self.root, ".loh", "wake-conversation")))
+        except ValueError:
+            return WINDOW
+        return seconds if 0 <= seconds <= WINDOW_MAX else WINDOW
+
+    def is_thinking(self, name):
+        """True while the agent has a spoken message to answer: from the send
+        until its reply starts to be read, or its turn ends with nothing to
+        read."""
+        words = self.read(os.path.join(self.root, ".loh", "thinking", name)).split()
+        try:
+            limit = int(os.environ.get("LOH_THINKING_MAX", THINKING_MAX))
+            return bool(words) and int(time.time()) - int(words[0]) <= limit
+        except ValueError:
+            return False
+
+    @staticmethod
+    def read(path):
+        """The first line of a file, or "" when it cannot be read."""
+        try:
+            with open(path, errors="replace") as f:
+                return f.readline().strip()
+        except OSError:
+            return ""
+
     @staticmethod
     def write(path, text):
         os.makedirs(os.path.dirname(path), exist_ok=True)
@@ -325,16 +418,17 @@ class Crew:
         self.say_aloud(why)
 
     def deliver(self, name, message):
+        """Send the message to the agent; False when it could not be."""
         who = name.capitalize()
         info = self.json(["hc", "get", name, "--json"])
         if not info or info.get("state") != "live":
             log(name + " is not running")
             self.not_sent(name, who + " isn't running")
-            return
+            return False
         if (info.get("labels") or {}).get("with_matt") == "1":
             log(name + " is with Matt in another window")
             self.not_sent(name, who + " is with you in another window")
-            return
+            return False
         message = message[:1].upper() + message[1:]
         # The mark goes up before the message can reach the agent, so the end of
         # a quick turn finds it.
@@ -349,10 +443,11 @@ class Crew:
             log("could not send to " + name)
             self.thinking(name, False)
             self.not_sent(name, who + " didn't get your message")
-            return
+            return False
         log("sent to " + name)
         # Silent: the ear turns green for a moment, then the thinking mark.
         self.listening(name, "sent")
+        return True
 
 
 def log(text):
@@ -370,6 +465,9 @@ class Speech:
         self.length = 0  # frames since speech started
         self.pause = 0
         self.name = None  # set once the chime has been given
+        self.named = False  # a crew name was heard at its start
+        self.talk = None  # who the conversation open as it started was with
+        self.speaker = ""  # whose voice played last while this was said
         self.looked = False
         self.drop = False  # nothing more of it is kept or looked at
 
@@ -381,6 +479,53 @@ class Speech:
         self.audio = []
 
 
+class Conversation:
+    """After a message to an agent by name, the next ones need no name, until a
+    window of quiet passes. The window does not run while the agent has the
+    message to answer, or while a voice plays."""
+
+    def __init__(self, crew):
+        self.crew = crew
+        self.name = None  # who it is with
+        self.left = 0  # frames of the window
+
+    def open(self, name):
+        window = self.crew.window()
+        if not window:
+            self.close()
+            return
+        if name != self.name:
+            log("conversation with " + name)
+        self.name, self.left = name, frames(window)
+        self.crew.conversation(name)
+
+    def close(self):
+        if self.name:
+            log("conversation closed")
+        self.name = None
+        self.crew.conversation("")
+
+    def partner(self):
+        """Who the open conversation is with, or None."""
+        if self.name and (self.crew.conversation_with() != self.name or not self.crew.window()):
+            self.close()
+        return self.name
+
+    def tick(self, voice, idle):
+        """One frame of the microphone. voice says one was playing, and idle
+        that nothing of Matt's is being heard or waited for: only then is it
+        closed, so what he started inside the window still counts."""
+        name = self.partner()
+        if not name:
+            return
+        if voice or self.crew.is_thinking(name):
+            self.left = frames(self.crew.window())
+            return
+        self.left -= 1
+        if self.left <= 0 and idle:
+            self.close()
+
+
 class Listener:
     def __init__(self, engine, crew, captured=lambda: 0):
         self.engine, self.crew = engine, crew
@@ -388,6 +533,7 @@ class Listener:
         self.before = collections.deque(maxlen=PRE_ROLL)
         self.speech = None
         self.waiting = None  # [name, frames left] after the name alone
+        self.talk = Conversation(crew)
         self.tail = 0
         self.chime = None  # (first, end) of the frames the chime sounds in
         self.deaf = False
@@ -417,9 +563,10 @@ class Listener:
             self.deaf = self.speech is None or self.speech.pause >= QUIET
         return bytes(len(frame)) if self.deaf else frame
 
-    def feed(self, frame, voice_on, text="", index=0):
+    def feed(self, frame, voice_on, text="", index=0, speaker=""):
         """Take one frame, the index'th from the microphone. voice_on says a
-        voice was playing as it arrived, and text what it was reading."""
+        voice was playing as it arrived (or `loh listen` recording), text what it
+        was reading and speaker whose it was."""
         frame = self.hush_chime(index, frame)
         if voice_on:
             self.tail = TAIL
@@ -428,10 +575,12 @@ class Listener:
             guarded = self.tail > 0
             self.tail = max(0, self.tail - 1)
         score = self.engine.speech_prob(frame)
+        self.talk.tick(guarded, self.speech is None and self.waiting is None)
         s = self.speech
         if s is None:
             if score >= SPEECH_ON:
                 s = self.speech = Speech(self.before, self.end_pause())
+                s.talk = None if guarded else self.talk.partner()
                 self.before.clear()
             else:
                 self.before.append((frame, guarded, text))
@@ -445,6 +594,10 @@ class Listener:
         if guarded and not s.echo:
             s.echo = True
             s.drop = False
+            # What Matt said before the voice began cannot be meant to stop it.
+            s.audio = s.audio[-PRE_ROLL:]
+        if speaker:
+            s.speaker = speaker
         if not s.drop:
             s.audio.append(frame)
         if text:
@@ -468,16 +621,24 @@ class Listener:
         names = self.crew.names()
         text = self.transcribe(s, ended)
         found = addressed(text, names)
-        if not found:
+        if found:
+            s.named = True
+            self.hail(s, found[0])
+        elif not (s.talk and s.talk == self.talk.partner()):
             s.forget()
             return
-        self.crew.listening(found[0])
+        elif not (ended or is_snippet(text) or only_stop(text) or is_end(text) or is_cancel(text)):
+            self.hail(s, s.talk)  # no name needed: a message is on its way
+        if ended:
+            self.finish(s, text)
+
+    def hail(self, s, name):
+        """Show and sound that this is being listened to, for that agent."""
+        self.crew.listening(name)
         first = self.captured()
         self.crew.chime()
         self.chime, self.deaf = (first, first + CHIME), None
-        s.name = found[0]
-        if ended:
-            self.finish(s, text)
+        s.name = name
 
     def transcribe(self, s, final):
         return self.engine.transcribe(s.pcm(), self.crew.hotwords(), final).strip()
@@ -485,6 +646,8 @@ class Listener:
     def finish(self, s, text):
         """The whole of a message is in: act on it."""
         found = addressed(text, self.crew.names())
+        partner = self.talk.partner()
+        follow = False  # it needed no name: it is the conversation's
         if self.waiting:
             if not re.search(r"\w", text):
                 return  # a cough or a knock: the wait goes on
@@ -495,12 +658,24 @@ class Listener:
                 name, message = found
             else:
                 message = text
-        elif not found:
+        elif found:
+            name, message = found
+        elif s.named or not s.talk:
             self.crew.missed(s.name)
             return
+        elif s.talk != partner:  # closed while this was being said
+            if s.name:
+                self.crew.listening("")
+            return
         else:
-            name, message = found
-        if is_stop(message):
+            name, message, follow = partner, text, True
+        if partner and (follow or name == partner) and is_end(message):
+            self.crew.listening("")
+            self.talk.close()
+        elif follow and (is_snippet(message) or only_stop(message)) and not is_cancel(message):
+            if s.name:
+                self.crew.listening("")
+        elif is_stop(message):
             self.crew.listening("")
             self.crew.stop_voice()
         elif is_cancel(message):
@@ -510,7 +685,13 @@ class Listener:
             self.waiting = [name, FOLLOW_UP]
             self.crew.listening(name)  # the wait starts: the mark's clock too
         else:
-            self.crew.deliver(name, message)
+            if follow and not s.name:
+                self.hail(s, name)
+            if self.crew.deliver(name, message):
+                self.talk.open(name)
+            else:
+                # Matt must not go on talking to somebody he did not mean.
+                self.talk.close()
 
     def give_up(self):
         if self.waiting:
@@ -519,7 +700,8 @@ class Listener:
             self.crew.missed(name)
 
     def hear_echo(self, s):
-        """A voice is in this: it is never sent. Only "<name>, stop" counts."""
+        """A voice is in this: it is never sent. Only what stops the voice counts
+        (see interrupts)."""
         name = self.waiting[0] if self.waiting else s.name
         if name:
             # A message was on its way. Said after the voice, so it queues.
@@ -528,16 +710,33 @@ class Listener:
         ended = s.pause >= ECHO_PAUSE
         if not s.drop and (ended or len(s.audio) >= ECHO_MAX):
             names = self.crew.names()
-            # The speakers reach the microphone: a reply that says it must not
-            # stop itself.
-            own = any(names_stop(t, names) for t in s.texts)
-            if says_stop(self.transcribe(s, False), names) and not own:
+            if self.interrupts(s, self.transcribe(s, False), names):
                 self.crew.stop_voice()
+                # Matt may go on at once, to whoever he cut off.
+                if s.speaker in names:
+                    self.talk.open(s.speaker)
                 s.forget()
             else:
                 s.audio = s.audio[-ECHO_KEEP:]
         if ended:
             self.speech = None
+
+    def interrupts(self, s, heard, names):
+        """True when what was heard stops the voice: "<name>, stop" and, while a
+        voice plays, "stop" or the name of the agent speaking. The speakers reach
+        the microphone, so what the voice itself reads does not count: a reply
+        must not stop itself."""
+        if says_stop(heard, names) and not any(names_stop(t, names) for t in s.texts):
+            return True
+        if not s.speaker:
+            return False
+        if "stop" in phrase(heard).split() and not any(reads_stop(t) for t in s.texts):
+            return True
+        return (
+            s.speaker in names
+            and says_name(heard, s.speaker, names)
+            and not any(reads_name(t, s.speaker, names) for t in s.texts)
+        )
 
     def end(self):
         """The microphone closed: finish what was being said."""
@@ -592,22 +791,29 @@ def reading(root):
         return ""
 
 
-def voice_playing(root):
-    """True while a voice plays, or `loh listen` records. .loh/speaking only
-    counts while the player holds its lock, so one left by a dead player does
-    not deafen the microphone. The queue lock is taken first, as speaking_name
-    (common.sh) does, so a player that is starting is not in the way."""
+def speaker(root):
+    """The name whose voice is playing, or "". .loh/speaking only counts while
+    the player holds its lock, so one left by a dead player is not taken for a
+    voice. The queue lock is taken first, as speaking_name (common.sh) does, so a
+    player that is starting is not in the way."""
     loh = os.path.join(root, ".loh")
-    if office_mic(os.path.join(loh, "listen")):
-        return True
     try:
-        if os.path.getsize(os.path.join(loh, "speaking")) == 0:
-            return False
+        with open(os.path.join(loh, "speaking")) as f:
+            name = f.readline().strip()
+        if not name:
+            return ""
         with open(os.path.join(loh, "speak", "lock"), "a") as queue_lock:
             fcntl.flock(queue_lock, fcntl.LOCK_EX)
-            return held(os.path.join(loh, "speak", "worker.lock"))
+            return name if held(os.path.join(loh, "speak", "worker.lock")) else ""
     except OSError:
-        return False
+        return ""
+
+
+def voices(root):
+    """(playing, speaker): playing is true while a voice plays, or `loh listen`
+    records, which has no speaker."""
+    name = speaker(root)
+    return bool(name) or office_mic(os.path.join(root, ".loh", "listen")), name
 
 
 def load_engine(path):
@@ -654,8 +860,8 @@ def main():
             if len(frame) < FRAME:
                 heard.put(None)
                 return
-            playing = voice_playing(root)
-            heard.put((frame, playing, reading(root) if playing else "", captured[0]))
+            playing, name = voices(root)
+            heard.put((frame, playing, reading(root) if playing else "", captured[0], name))
             captured[0] += 1
 
     threading.Thread(target=drain, daemon=True).start()
@@ -667,6 +873,7 @@ def main():
         if first is None:
             fail(dir, "no-mic", "pw-record gave no audio")
         crew.listening("")  # a listener that died may have left its mark
+        crew.conversation("")
         listener = Listener(engine, crew, lambda: captured[0])
         try:
             # The first frame goes through the detector before "ready": one that
@@ -686,6 +893,7 @@ def main():
     finally:
         mic.kill()
         crew.listening_ends()
+        crew.conversation("")
         try:
             os.remove(os.path.join(dir, "ready"))
         except OSError:
