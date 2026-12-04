@@ -679,3 +679,49 @@ console.log(JSON.stringify(one(draw.listeningEl)[1] === draw.PAL.screenInk));'
   [ "${lines[1]}" = '[["mods/crew-office/icons/ear.svg","#d9483b",0,2],"#d9483b"]' ]
   [ "${lines[2]}" = "true" ]
 }
+
+# The office is redrawn on every ping and every change of an agent, within herdr's deadline for a render (#229).
+
+@test "a figure drawn again builds no new path, and a figure at another scale builds its own" {
+  run draw_js '
+const world = (await import("./crew.mjs")).worldFor(["api"]);
+const person = { id: "sheba", name: "sheba", state: "idle", x: 40, y: 40 };
+draw.personEls(person, 2, "s", false, world);
+const first = log.builds;
+draw.personEls(person, 2, "s", false, world);
+draw.personEls({ ...person }, 2, "s", false, world);
+const again = log.builds - first;
+const el = draw.personEls(person, 3, "s", false, world);
+console.log(first > 0, again, log.builds - first === first, el.length > 0);'
+  [ "$status" -eq 0 ]
+  [ "$output" = "true 0 true true" ]
+}
+
+@test "a reused path is of the same shape, colour apart: a stroke of another width builds its own" {
+  run draw_js '
+const line = (w, c) => new draw.Layer(1, 0, 0, 10, 10).line(0, 0, 5, 5, c, w).el().node.kids[0].node;
+const a = line(1, "#111111"), b = line(1, "#222222"), c = line(2, "#111111");
+console.log(a.path === b.path, a.fill, b.fill, a.path === c.path);'
+  [ "$status" -eq 0 ]
+  [ "$output" = "true #111111 #222222 false" ]
+}
+
+@test "the paths kept for reuse stay bounded: a window being resized does not pile them up" {
+  run draw_js '
+const dot = (k) => new draw.Layer(k, 0, 0, 10, 10).circ(5, 5, 2, "#111111").el().node.kids[0].node.path;
+const first = dot(1);
+for (let i = 2; i < 5000; i++) dot(i);
+console.log(dot(4999) === dot(4999), dot(1) === first);'
+  [ "$status" -eq 0 ]
+  [ "$output" = "true false" ]
+}
+
+@test "a bust in the chat, drawn for most rows of a log, is under 80 path commands" {
+  run draw_js '
+const el = draw.bustEl("matt", 32, "#333333", "owner");
+const paths = el.node.kids[0].node.kids.map((e) => e.node.path);
+const n = paths.reduce((t, p) => t + p.cmds.length, 0);
+console.log(paths.length > 2, n < 80 ? "under" : n);'
+  [ "$status" -eq 0 ]
+  [ "$output" = "true under" ]
+}

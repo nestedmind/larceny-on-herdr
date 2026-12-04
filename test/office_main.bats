@@ -2625,13 +2625,13 @@ console.log(marked());'
   [ "${lines[1]}" = "think-sucre" ]
 }
 
-@test "while Listening is on the office pings every 2 s, so the speaking mark keeps up" {
+@test "while Listening is on the office pings within a second, so the speaking mark keeps up" {
   run office_js "$lights_ping"'
 let pings = 0;
 const hook = globalThis.EXEC_HOOK;
 globalThis.EXEC_HOOK = (c, a, o) => { if (a[0] === "office-ping") pings++; return hook(c, a, o); };
 answer.out = "chime on\nwake-word on\n"; await ping();
-const before = pings; later(2000); render(); for (let i = 0; i < 4; i++) await Promise.resolve();
+const before = pings; later(800); render(); for (let i = 0; i < 4; i++) await Promise.resolve();
 console.log(pings - before);'
   [ "$status" -eq 0 ]
   [ "${lines[0]}" = "1" ]
@@ -2660,18 +2660,18 @@ console.log(office.voice);'
   [ "${lines[2]}" = "true" ]
 }
 
-@test "while Read aloud is on or someone is speaking the office pings every 2 s, so the mark keeps up; else every 5 s" {
+@test "while Read aloud is on or someone is speaking the office pings every 0.8 s, so the mark comes and goes within a second; else every 5 s" {
   run office_js "$lights_ping"'
 let pings = 0;
 const hook = globalThis.EXEC_HOOK;
 globalThis.EXEC_HOOK = (c, a, o) => { if (a[0] === "office-ping") pings++; return hook(c, a, o); };
 const count = async (ms) => { const before = pings; later(ms); render(); for (let i = 0; i < 4; i++) await Promise.resolve(); return pings - before; };
 await ping();
-console.log(await count(2000), await count(3000));
+console.log(await count(800), await count(4200));
 answer.out = "voice on\n"; await ping();
-console.log(await count(1999), await count(1));
+console.log(await count(799), await count(1));
 answer.out = "voice off\nspeaking sheba\n"; await ping();
-console.log(await count(2000));'
+console.log(await count(800));'
   [ "${lines[0]}" = "0 1" ]
   [ "${lines[1]}" = "0 1" ]
   [ "${lines[2]}" = "1" ]

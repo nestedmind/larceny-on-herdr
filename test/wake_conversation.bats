@@ -154,13 +154,13 @@ note_conversation() { printf 'sh cat "$WS/.loh/conversation" >>"$D/seen" 2>/dev/
 
 @test "filler, stretched or not, and text with no words are not sent" {
   local said
-  for said in "Um." "uh," "Er." "Hmm." "Hmmm." "mm" "Ah!" "Oh." "Huh?" "Uhh..." "Ummm" "Errr" "Mmmm" "Ahh" "Ohhh" "Huhh" "Um, uh, hmm." "Uh-huh." "..." "?!" "♪"; do
+  for said in "Um." "uh," "Er." "Hmm." "Hmmm." "mm" "Ah!" "Oh." "Huh?" "Uhh..." "Ummm" "Errr" "Mmmm" "Ahh" "Ohhh" "Huhh" "Um, uh, hmm." "Uh-huh." "Mhm." "Mm-hmm." "Mmhmm." "Uhhuh." "..." "?!" "♪"; do
     : >"$D/calls.log"
     : >"$D/transcribe.log"
     heard "Scofield, hello." "$said"
     talk "quiet 1" "say 2 0.5" "quiet 3.5"
-    # The first message and the follow-up were each looked at and written out.
-    [ "$(wc -l <"$D/transcribe.log")" -ge 4 ] || { echo "not heard: $said"; return 1; }
+    # The first message and the follow-up were each written out.
+    [ "$(grep -c '|final$' "$D/transcribe.log")" -ge 2 ] || { echo "not heard: $said"; return 1; }
     [ "$(sent | wc -l)" -eq 1 ] || { echo "sent: $said"; return 1; }
     [ "$(calls | grep -c '^chime')" -eq 1 ] || { echo "chimed: $said"; return 1; }
     # No mark but how the first message ended.
@@ -203,6 +203,36 @@ note_conversation() { printf 'sh cat "$WS/.loh/conversation" >>"$D/seen" 2>/dev/
     [ "$(cat "$D/seen")" = none ] || { echo "open after $phrase"; return 1; }
     [ ! -e "$WS/.loh/listening" ]
   done
+}
+
+@test "ok, fillers and the partner's name around closing phrases still close the conversation" {
+  local phrase
+  for phrase in "Ok, thanks, Scofield." "Thank you, that's all." "Okay, thanks Scofield!" "O.K., bye." "That would be all." "That'll be all." "That’ll be all, Scofield." "Bye bye." "Bye-bye!" "Goodbye." "Good-bye, Schofield." "Um, ok, thank you. Bye." "Mhm, thanks." "Scofield, thank you, that's all." "Scofield, ok, bye."; do
+    : >"$D/calls.log"
+    rm -f "$D/seen"
+    heard "Scofield, hello." "$phrase" "how is #854"
+    talk "say 2 1.5" "quiet 3.5" "$(note_conversation)" "say 3 1.5" "quiet 3.5"
+    [ "$(sent | wc -l)" -eq 1 ] || { echo "sent after $phrase"; return 1; }
+    [ "$(cat "$D/seen")" = none ] || { echo "open after $phrase"; return 1; }
+    [ ! -e "$WS/.loh/listening" ]
+  done
+}
+
+@test "closing words with anything else, or no closing phrase, are sent" {
+  local said
+  for said in "ok, thanks, Amy" "thank you, that's all I need to know" "that would be all the tests" "ok Scofield" "okay" "thanks, bye, and merge it"; do
+    : >"$D/calls.log"
+    heard "Scofield, hello." "$said"
+    talk "say 2 1.5" "quiet 3.5"
+    [ "$(sent | tail -n 1)" = "say|--queue|scofield|🎙 ${said^}|from=" ] || { echo "not sent: $said: $(sent)"; return 1; }
+  done
+}
+
+@test "a closing message that is still being spoken gets no chime" {
+  heard "Scofield, hello." "ok thanks Scofield" "ok thanks Scofield"
+  talk "quiet 1" "say 2 3" "quiet 3.5"
+  [ "$(calls | grep -c '^chime')" -eq 1 ]
+  [ "$(sent | wc -l)" -eq 1 ]
 }
 
 @test "an end phrase inside a longer message is sent" {

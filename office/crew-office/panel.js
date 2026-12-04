@@ -19,6 +19,9 @@ const FOLLOW_ROWS = 3;
 const FOLLOW_AGAIN_MS = 50;
 // How many agents' conversations are remembered for switching back (see Panel.keep).
 const KEPT_CHATS = 10;
+// The newest rows of the log that are drawn, and how many more each "Show earlier" draws. The panel is described with
+// every redraw of the office, and herdr cuts a redraw off after about 50 ms: 40 rows took most of that by themselves.
+const LOG_ROWS = 16;
 
 const WORDS = { working: "working", blocked: "needs you", done: "done", idle: "idle" };
 const STATE_WORDS = { working: "Working", blocked: "Needs you", done: "Done", idle: "Idle" };
@@ -71,6 +74,7 @@ export class Panel {
     this.inputs = new Map(); // one text state per agent, so a half-typed draft stays
     this.scroll = ScrollHandle.new();
     this.feedScroll = ScrollHandle.new();
+    this.logRows = LOG_ROWS; // how many of the newest log rows are drawn
     this.logEnd = null; // the newest log row last scrolled to: its key, so a full 40-turn window still follows
     this.feedEnd = null; // the same for the activity feed
     this.tab = "chat"; // "chat" or "activity"
@@ -123,6 +127,7 @@ export class Panel {
       this.loaded = !!was;
       this.fetchedKey = null;
       this.logEnd = null; // scrolls to the end of the log shown
+      this.logRows = LOG_ROWS;
       this.hover = null;
       this.copied = null;
       this.codeHover = null;
@@ -914,7 +919,10 @@ export class Panel {
   // and every line of text aligned with the name. Matt's turns sit in a shaded band across the panel.
   chatLog(t, a, cx) {
     const { shown } = withPending(this.turns, this.pending);
-    const log = groupLog(shown, a.name, this.person());
+    const all = groupLog(shown, a.name, this.person());
+    // The newest rows only. The first one drawn names its speaker, though it may continue a turn above it.
+    const hidden = Math.max(0, all.length - this.logRows);
+    const log = all.slice(hidden).map((r, i) => (i === 0 && hidden > 0 ? { ...r, head: true } : r));
     const eyes = seenId(shown);
     let lastChips = "";
     const speaking = this.speakingRow(log);
@@ -934,7 +942,8 @@ export class Panel {
       // taller above and below his group, so its edge sits 8 px from the neighbour and 8 px from his own content.
       const pic = this.width < 320 ? 24 : 32;
       const chips = chipsFor(m, { owner: this.owner, agent: this.agentR, eyes });
-      if (i >= log.length - FOLLOW_ROWS) lastChips += `${i}:${chips.map((c) => `${c.by}${c.emoji}`).join("")};`;
+      // (Counted from the end, so drawing earlier rows does not read as something new.)
+      if (i >= log.length - FOLLOW_ROWS) lastChips += `${log.length - i}:${chips.map((c) => `${c.by}${c.emoji}`).join("")};`;
       const sp = rowSpace(log, i);
       const text = v_flex().flex_1().min_w(0).gap(4)
         .when(head, (el) => el.child(h_flex().gap(6).items_baseline()
@@ -962,12 +971,15 @@ export class Panel {
     // added to or taken off one of the last FOLLOW_ROWS rows makes it taller or shorter and pushes the newest
     // row out of view, so their chips are part of the key too. One on an older row leaves the log where it is.
     // The kit cannot read the scroll offset, so this always jumps.
-    const end = log.length ? `${log[log.length - 1].key}|${lastChips}|${speaking}` : null;
+    const end = log.length ? `${log[log.length - 1].key}|${lastChips}|${speaking < 0 ? speaking : log.length - speaking}` : null;
+    const earlier = hidden > 0 ? [div().id("panel-earlier").flex_none().px(12).py(6).text_size(12).text_color(t.muted).cursor_pointer()
+      .hover((e) => e.bg(t.hover)).on_click((_e, c) => { this.logRows += LOG_ROWS; c.notify(); })
+      .child(`Show earlier messages (${hidden} more)`)] : [];
     if (end !== this.logEnd && end !== null) {
       this.logEnd = end;
       // The last child is an empty spacer that stands for the gap above the message box, so revealing it
       // brings the end of the newest row and that gap into view; a row's own bounds stop short of the gap.
-      const last = rows.length;
+      const last = earlier.length + rows.length;
       this.scroll.scroll_to_item(last);
       // A row added in this render is not laid out yet when the request is read, so the reveal can stop short
       // of it (or miss it) until something redraws the log. Ask once more a moment later, with a render.
@@ -983,7 +995,7 @@ export class Panel {
     // (gpui-kit.d.ts, ScrollHandle), so a wrapper would leave the newest one out of reach.
     const empty = !this.loaded && !shown.length ? "Loading the conversation…" : `No messages with ${a.name} yet. Anything you send goes to their terminal.`;
     return v_flex().id("panel-log").flex_1().min_h(0).gap(0).overflow_y_scroll().track_scroll(this.scroll)
-      .children(rows.length ? [...rows, div().id("panel-log-end").flex_none().h(8)] : [div().px(12).text_size(12).text_color(t.muted).child(empty)]);
+      .children(rows.length ? [...earlier, ...rows, div().id("panel-log-end").flex_none().h(8)] : [div().px(12).text_size(12).text_color(t.muted).child(empty)]);
   }
 
   // Every change since the office opened, oldest first, scrolled to the newest.

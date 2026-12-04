@@ -50,6 +50,10 @@ PRE_ROLL = frames(0.5)  # kept from before speech starts, so the name is whole
 HEAD = frames(2.0)  # how much speech is heard before the name is looked for
 END_PAUSE = frames(3.0)  # a pause this long ends the message, unless Matt set another
 PAUSE_MIN, PAUSE_MAX = 1, 6  # seconds Matt may set it to (`loh wake-word pause`)
+SHORT = frames(2.2)  # speech no longer than this is a short message, and it
+SHORT_PAUSE = frames(1.0)  # ends after this pause, if it reads as finished
+LONG_DRAFT = frames(0.6)  # the pause in longer speech after which it is written
+BEHIND = 0.3  # seconds: a frame this old has been followed by others unread
 MAX_SPEECH = frames(60)
 FOLLOW_UP = frames(6)  # after the name alone, how long the message may take
 TAIL = frames(0.3)  # after a voice ends, its echo is still not Matt
@@ -88,9 +92,13 @@ NOT_NAMES = {"sure", "shea", "scare", "score", "sucks", "shaba", "she"}
 
 CANCEL = {"cancel", "cancel that", "cancel it"}
 STOP = {("stop",), ("stop", "stop")}
-END = {"thanks", "thank you", "thats all", "bye"}  # they close a conversation
-# um, uh, er, hmm, mm, ah, oh and huh, however long they are drawn out
-FILLER = re.compile(r"u+m+|u+h+|e+r+|h+m+|m+|a+h+|o+h+|h+u+h+")
+# A message of nothing but these, once "ok", filler and the partner's name are
+# taken out, closes a conversation.
+END = ("thanks", "thank you", "thats all", "that would be all", "thatll be all", "bye", "goodbye", "good bye")
+ENDS = re.compile(r"(?:(?:%s)(?: |$))+" % "|".join(END))
+OK = {"ok", "okay"}
+# um, uh, er, hmm, mm, ah, oh, huh, mhm and uh-huh, however long they are drawn out
+FILLER = re.compile(r"u+m+|u+h+|e+r+|h+m+|m+|a+h+|o+h+|h+u+h+|m+h+m+|u+h+u+h+")
 
 
 def plain(word):
@@ -175,9 +183,22 @@ def phrase(text):
     return " ".join(w for w in (plain(w) for w in text.split()) if w)
 
 
-def is_end(message):
-    """An end phrase, said as the whole message."""
-    return phrase(message) in END
+def is_end(message, partner, names):
+    """One or more end phrases and nothing else but "ok", filler and the name of
+    partner, the agent the conversation is with. names is as for name_at."""
+    words = re.split(r"[\s\-–—]+", message.strip())
+    own = {partner: names.get(partner, [])}
+    left, i = [], 0
+    while i < len(words):
+        found = name_at(words, i, own)
+        if found:
+            i += found[1]
+            continue
+        word = plain(words[i])
+        if word and word not in OK and not FILLER.fullmatch(word):
+            left.append(word)
+        i += 1
+    return bool(ENDS.fullmatch(" ".join(left)))
 
 
 def is_snippet(message):
@@ -215,6 +236,11 @@ def reads_name(text, name, names):
 
 def reads_stop(text):
     return "stop" in (w.lower() for w in words_of(text))
+
+
+def trails_off(text):
+    """The text ends as the transcriber writes speech that is not finished."""
+    return text.rstrip().endswith(("...", "…", ",", "-", "–", "—"))
 
 
 def is_cancel(message):
@@ -473,6 +499,7 @@ class Speech:
         self.texts = {t for _, _, t in before if t}  # what was being read
         self.length = 0  # frames since speech started
         self.pause = 0
+        self.draft = None  # all of it as final words, written during this pause
         self.name = None  # set once the chime has been given
         self.named = False  # a crew name was heard at its start
         self.talk = None  # who the conversation open as it started was with
@@ -482,6 +509,10 @@ class Speech:
 
     def pcm(self):
         return b"".join(self.audio)
+
+    def spoken(self):
+        """Frames from the start of the speech to the last that was not quiet."""
+        return self.length - self.pause
 
     def forget(self):
         self.drop = True
@@ -605,9 +636,11 @@ class Listener:
         s.pause = 0 if score >= SPEECH_OFF else s.pause + 1
         if not s.pause:
             s.heard = at
+            s.draft = None  # there is more of it than was written
         if guarded and not s.echo:
             s.echo = True
             s.drop = False
+            s.draft = None
             # What Matt said before the voice began cannot be meant to stop it.
             s.audio = s.audio[-PRE_ROLL:]
         if speaker:
@@ -619,21 +652,48 @@ class Listener:
         if s.echo:
             self.hear_echo(s)
         else:
-            self.hear(s, s.pause >= s.end_pause or s.length >= MAX_SPEECH)
+            self.write_ahead(s, at)
+            self.hear(s, self.over(s))
+
+    def over(self, s):
+        """True when the message has ended: after Matt's pause, or sooner for a
+        short one that has been written and reads as finished: something more
+        than a name or a filler, that does not trail off."""
+        if s.pause >= s.end_pause or s.length >= MAX_SPEECH:
+            return True
+        if s.draft is None or s.spoken() > SHORT or s.pause < SHORT_PAUSE:
+            return False
+        found = addressed(s.draft, self.crew.names())
+        return not (is_snippet(found[1] if found else s.draft) or trails_off(s.draft))
+
+    def write_ahead(self, s, at):
+        """Write the final words while the pause that may end the message is
+        still running, so they are there when it does. If Matt goes on, they are
+        dropped. at is when the frame arrived: a listener that is behind has
+        frames waiting that may show the pause to be over already."""
+        due = QUIET if s.spoken() <= SHORT else LONG_DRAFT
+        if not s.drop and s.pause == due and time.monotonic() - at <= BEHIND:
+            s.draft = self.transcribe(s, True)
 
     def hear(self, s, ended):
         if not s.drop:
-            if self.waiting is None and not s.looked and (ended or s.length >= HEAD):
+            # In a pause too short to have been written, the look waits for it.
+            head = s.length >= HEAD and not 0 < s.pause < QUIET
+            if self.waiting is None and not s.looked and (ended or head):
                 self.look_for_name(s, ended)
             elif ended:
-                self.finish(s, self.transcribe(s, True))
+                self.finish(s, self.words(s, True))
         if ended:
             self.speech = None
+
+    def words(self, s, final):
+        """What was said: the words written ahead, if any, else transcribed now."""
+        return self.transcribe(s, final) if s.draft is None else s.draft
 
     def look_for_name(self, s, ended):
         s.looked = True
         names = self.crew.names()
-        text = self.transcribe(s, ended)
+        text = self.words(s, ended)
         found = addressed(text, names)
         if found:
             s.named = True
@@ -641,7 +701,7 @@ class Listener:
         elif not (s.talk and s.talk == self.talk.partner()):
             s.forget()
             return
-        elif not (ended or is_snippet(text) or only_stop(text) or is_end(text) or is_cancel(text)):
+        elif not (ended or is_snippet(text) or only_stop(text) or is_end(text, s.talk, names) or is_cancel(text)):
             self.hail(s, s.talk)  # no name needed: a message is on its way
         if ended:
             self.finish(s, text)
@@ -700,7 +760,7 @@ class Listener:
             return
         else:
             name, message, follow = partner, text, True
-        if partner and (follow or name == partner) and is_end(message):
+        if partner and (follow or name == partner) and is_end(message, partner, self.crew.names()):
             self.crew.listening("")
             self.talk.close()
         elif follow and (is_snippet(message) or only_stop(message)) and not is_cancel(message):

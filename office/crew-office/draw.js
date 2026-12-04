@@ -50,6 +50,22 @@ function buildPath(cmds, stroke, pct) {
   return b.build();
 }
 
+// Figures, busts, screens and laptops are described again on every render, mostly just as before, and
+// building a path costs herdr's script engine far more than looking one up. A path is its commands (and a
+// stroke's width), so a shape seen before takes the path built then; the colour belongs to the element.
+const PATHS = new Map();
+const PATHS_MAX = 2000; // a window being resized asks for scale after scale
+function pathFor(cmds, stroke) {
+  const key = `${stroke}|${cmds.join(";")}`;
+  let path = PATHS.get(key);
+  if (!path) {
+    if (PATHS.size >= PATHS_MAX) PATHS.clear();
+    path = buildPath(cmds, stroke, null);
+    PATHS.set(key, path);
+  }
+  return path;
+}
+
 // The box around a shape's points, when they are all plain numbers (a percentage layer's are).
 function boxOf(cmds) {
   let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
@@ -224,7 +240,8 @@ export class Layer {
     const t = Date.now();
     while (this.paths.length < this.plan.length) {
       const o = this.plan[this.paths.length];
-      this.paths.push(o.div ? { fill: o.fill, div: o.div } : { fill: o.fill, path: buildPath(o.cmds, o.stroke, pct) });
+      // (A percentage layer keeps its own paths: the floor is built once a plan.)
+      this.paths.push(o.div ? { fill: o.fill, div: o.div } : { fill: o.fill, path: pct ? buildPath(o.cmds, o.stroke, pct) : pathFor(o.cmds, o.stroke) });
       if (limit !== undefined && Date.now() - t >= limit) break;
     }
     return this.paths.length === this.plan.length;
@@ -267,7 +284,8 @@ const BUSTS = new Map();
 // the overlap: every point of one outline that lies inside the other. The overlap of two convex
 // shapes is convex, so sorting by angle around its middle draws it. GPUI clips to rectangles, so
 // the shoulders are cut to the disc here, in the path, and nothing needs clipping.
-function lens(cx, cy, rx, ry, ox, oy, r, n = 72) {
+// (24 steps round each is smooth at a bust's size, and a log draws a bust on most of its rows.)
+function lens(cx, cy, rx, ry, ox, oy, r, n = 24) {
   const pts = [];
   for (let i = 0; i < n; i++) {
     const a = (2 * Math.PI * i) / n;
