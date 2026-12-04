@@ -19,7 +19,7 @@ setup() {
 printf '%s\n' "$*" >>"$D/systemctl.log"
 [[ ! -e "$D/no-manager" ]] || { echo "Failed to connect to bus: No medium found" >&2; exit 1; }
 case "$*" in
-  *" show loh_batch.slice "*) printf 'CPUWeight=20\nCPUQuotaPerSecUSec=8s\n' ;;
+  *" show loh_batch.slice "*) printf 'CPUWeight=20\nCPUQuotaPerSecUSec=3s\n' ;;
   *" show loh_voice.slice "*) printf 'CPUWeight=[not set]\nCPUQuotaPerSecUSec=4s\n' ;;
   *" list-units "*loh-batch-*) printf 'loh-batch-sucre-1-2.scope loaded active running x\nloh-batch-amy-3-4.scope loaded active running x\n' ;;
 esac
@@ -56,7 +56,7 @@ without() {
   [ "${CLASS_ARGV[*]:0:5}" = "systemd-run --user --scope --quiet --slice=loh_batch.slice" ]
   [[ "${CLASS_ARGV[5]}" =~ ^--unit=loh-batch-sucre-[0-9]+-[0-9]+$ ]]
   [ "${CLASS_ARGV[6]}" = "--" ]
-  [ "$(cat "$D/systemctl.log")" = "--user set-property --runtime loh_batch.slice CPUWeight=20 CPUQuota=800%" ]
+  [ "$(cat "$D/systemctl.log")" = "--user set-property --runtime loh_batch.slice CPUWeight=20 CPUQuota=300%" ]
 }
 
 @test "the voice class is capped and keeps the usual weight" {
@@ -78,7 +78,7 @@ EOF2
 @test "a cap that is not a percentage, an unknown class and a bad name are refused" {
   LOH_BATCH_QUOTA=half run --separate-stderr class_argv batch sucre
   [ "$status" -eq 1 ]
-  [[ "$stderr" == *"LOH_BATCH_QUOTA must be a percentage like 800%, got: half"* ]]
+  [[ "$stderr" == *"LOH_BATCH_QUOTA must be a percentage like 300%, got: half"* ]]
   run --separate-stderr class_argv fast sucre
   [ "$status" -eq 1 ]
   [[ "$stderr" == *"no such class: fast"* ]]
@@ -141,7 +141,7 @@ EOF2
   [ "$status" -eq 0 ] || { echo "$output"; return 1; }
   diff <(printf '%s\n' "$output") - <<'EOF2'
 classes on
-batch loh_batch.slice weight 20 cap 800% scopes 2
+batch loh_batch.slice weight 20 cap 300% scopes 2
 voice loh_voice.slice weight default cap 400% scopes 0
 EOF2
 }

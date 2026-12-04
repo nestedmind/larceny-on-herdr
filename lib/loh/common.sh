@@ -420,12 +420,14 @@ start_and_prompt() {
 #
 #   batch  loh_batch.slice  coders, the reviewer and all they start (tests,
 #                           builds, review helpers), one scope each. Capped
-#                           at LOH_BATCH_QUOTA (800%: half of 16 threads), and
+#                           at LOH_BATCH_QUOTA (300%: three threads' worth), and
 #                           at a fifth of the usual weight when CPUs are short.
 #   voice  loh_voice.slice  what makes and hears voices. Capped at
 #                           LOH_VOICE_QUOTA (400%), at the usual weight.
 #
-# The cap is what keeps the rest of the machine free. The weight is on the
+# The cap is what keeps the rest of the machine free, and it is low because a
+# laptop slows every core as more of them work: docs/load-test.md has the
+# renders measured at 800%, 400%, 300% and 200%. The weight is on the
 # slice, not on its scopes, because a weight only counts against a cgroup's
 # siblings: the slices sit beside app.slice, where herdr-app is, and the
 # scopes of one class share its part evenly. `nice` cannot do this: it orders
@@ -449,8 +451,8 @@ class_rules() {
   local quota
   case "$1" in
     batch)
-      quota="${LOH_BATCH_QUOTA:-800%}"
-      [[ "$quota" =~ ^[1-9][0-9]*%$ ]] || die "LOH_BATCH_QUOTA must be a percentage like 800%, got: $quota"
+      quota="${LOH_BATCH_QUOTA:-300%}"
+      [[ "$quota" =~ ^[1-9][0-9]*%$ ]] || die "LOH_BATCH_QUOTA must be a percentage like 300%, got: $quota"
       CLASS_RULES=(CPUWeight=20 "CPUQuota=$quota")
       ;;
     voice)
