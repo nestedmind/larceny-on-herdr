@@ -82,8 +82,11 @@ export function micFace(mic, view) {
 
 // ---------- Read aloud ----------
 
-/** How often the office pings while Read aloud is on or a voice plays, so the speaking mark keeps up with the voice. */
-export const VOICE_PING_MS = 2000;
+/**
+ * How often the office pings while Read aloud is on or a voice plays: under a second, so the speaking mark comes with
+ * the voice and goes with it, a short reply's too. A ping takes about 30 ms and a redraw follows it.
+ */
+export const VOICE_PING_MS = 800;
 
 /** The line `voice <on|off>` of `loh office-ping`: true, false, or null when there is no such line. */
 export function voiceSignal(out) {
@@ -140,7 +143,7 @@ export const OUTCOME_MS = { sent: 1000, failed: 2000 };
 
 /**
  * The tint the ear holds. The ping says `listening <name> sent|failed` for a few seconds; the office keeps the tint for
- * OUTCOME_MS from the ping that first showed it, on its own clock, so a ping every 2 s never cuts it short or repeats it.
+ * OUTCOME_MS from the ping that first showed it, on its own clock, so the pings never cut it short or repeat it.
  * `state` is { seen, held } from the last call ({ seen: "", held: null } at first); returns the new state, where `held`
  * is { name, kind, until } while the tint shows, else null.
  */
