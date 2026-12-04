@@ -56,7 +56,7 @@ class Engine:
             if v and (not ids or ids[-1] != v):
                 ids.append(v)
         with open(D + "/transcribe.log", "a") as log:
-            log.write("%.1f|%s\n" % (len(samples) / 16000, hotwords))
+            log.write("%.1f|%s|%s\n" % (len(samples) / 16000, hotwords, "final" if final else "quick"))
         with open(D + "/transcripts") as f:
             lines = f.read().split("\n")
         return " ".join(lines[v - 1] for v in ids)

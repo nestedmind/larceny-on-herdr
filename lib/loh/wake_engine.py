@@ -8,13 +8,36 @@ import numpy as np
 from faster_whisper import WhisperModel
 from faster_whisper.vad import get_vad_model
 
+RATE = 16000
 CONTEXT = 64  # the samples before a frame that the detector looks at again
+# The encoder's window, in mel frames of 10 ms.
+WINDOW_MIN = 1000  # shorter than this and the words begin to repeat
+WINDOW_SPARE = 500  # quiet left after the audio
+WINDOW_FULL = 3000  # the 30 s that Whisper is built for
+
+
+def window(seconds):
+    """The frames of the encoder's window that this much audio needs."""
+    needed = -int(-seconds * 100 // 1) + WINDOW_SPARE
+    return min(WINDOW_FULL, max(WINDOW_MIN, needed + needed % 2))
+
+
+class Fitted(WhisperModel):
+    """Whisper whose encoder is given only as much of its window as the audio
+    needs. It otherwise pads everything to 30 s and takes as long over 2 s of
+    speech as over 30: on 4 threads of a laptop, small.en takes about 3.5 s over
+    the full window and about 1 s over 10 s of it."""
+
+    frames = WINDOW_FULL
+
+    def encode(self, features):
+        return super().encode(features[..., : self.frames])
 
 
 def model(name):
     """A Whisper model that is already on this machine: nothing is downloaded."""
     # No more threads than this: the office's render has to fit in beside them.
-    return WhisperModel(name, device="cpu", compute_type="int8", cpu_threads=4, local_files_only=True)
+    return Fitted(name, device="cpu", compute_type="int8", cpu_threads=4, local_files_only=True)
 
 
 class Engine:
@@ -49,7 +72,10 @@ class Engine:
         # names as hints, as a name). A whole message gets the better model, the
         # wider search and, when unsure, more tries; a quick look gets one try,
         # as more can take several times as long.
-        segments, _ = (self.model if final else self.quick).transcribe(
+        whisper = self.model if final else self.quick
+        # By the audio as it came: the voice filter only ever shortens it.
+        whisper.frames = window(len(pcm) / 2 / RATE)
+        segments, _ = whisper.transcribe(
             self.samples(pcm),
             language="en",
             beam_size=5 if final else 1,

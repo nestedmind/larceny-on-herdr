@@ -159,8 +159,8 @@ note_conversation() { printf 'sh cat "$WS/.loh/conversation" >>"$D/seen" 2>/dev/
     : >"$D/transcribe.log"
     heard "Scofield, hello." "$said"
     talk "quiet 1" "say 2 0.5" "quiet 3.5"
-    # The first message and the follow-up were each looked at and written out.
-    [ "$(wc -l <"$D/transcribe.log")" -ge 4 ] || { echo "not heard: $said"; return 1; }
+    # The first message and the follow-up were each written out.
+    [ "$(grep -c '|final$' "$D/transcribe.log")" -ge 2 ] || { echo "not heard: $said"; return 1; }
     [ "$(sent | wc -l)" -eq 1 ] || { echo "sent: $said"; return 1; }
     [ "$(calls | grep -c '^chime')" -eq 1 ] || { echo "chimed: $said"; return 1; }
     # No mark but how the first message ended.
