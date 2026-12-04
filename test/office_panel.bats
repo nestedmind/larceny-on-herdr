@@ -1785,11 +1785,20 @@ console.log(out.join(" "));'
   [ "$output" = "sent sent thinking thinking failed failed - listening sent" ]
 }
 
-@test "ear: an open conversation ('conversation <name>') keeps the ear on the agent, over speaking and thinking, after the tint" {
+@test "ear: in a conversation ('conversation <name>') the marks follow what happens: listening > speaking > thinking > the open conversation" {
   run voice_js '
-const m = V.wakeMarks("conversation Amy\nthinking amy"), held = { name: "amy", kind: "sent", until: 1 };
-console.log([V.markOf("amy", m, ""), V.markOf("amy", m, "amy"), V.markOf("amy", m, "", held), V.markOf("scofield", m, "scofield"),
-  V.markOf("amy", V.wakeMarks("thinking amy"), ""), V.markOf("amy", V.wakeMarks("listening scofield\nconversation amy"), "")].join(" "));'
+const open = V.wakeMarks("conversation Amy"), works = V.wakeMarks("conversation amy\nthinking amy");
+const heard = V.wakeMarks("listening amy\nconversation amy\nthinking amy"), held = { name: "amy", kind: "sent", until: 1 };
+console.log([
+  V.markOf("amy", open, ""),            // waiting for Matt
+  V.markOf("amy", works, ""),           // working on his message
+  V.markOf("amy", works, "amy"),        // the reply is read, the thinking mark not yet down
+  V.markOf("amy", open, "Amy"),         // the reply is read
+  V.markOf("amy", heard, "amy"),        // Matt is being heard
+  V.markOf("amy", works, "", held),     // the tint of the send
+  V.markOf("amy", V.wakeMarks("listening scofield\nconversation amy"), ""),
+  V.markOf("scofield", open, "") || "-",
+].join(" "));'
   [ "$status" -eq 0 ]
-  [ "$output" = "listening listening sent speaking thinking listening" ]
+  [ "$output" = "listening thinking speaking speaking listening sent listening -" ]
 }

@@ -55,18 +55,20 @@ echo "engine noise on stderr" >&2
 name="$(basename "$audio")"
 cat "$D/transcript" >"$out/${name%.*}.txt" 2>/dev/null || : >"$out/${name%.*}.txt"
 SH
-  # piper: the "wav" it writes is the text it was given on stdin.
+  # piper --output-raw: the "audio" it writes to stdout is the text it was given
+  # on stdin.
   fake piper <<'SH'
-model="" out=""
+model="" raw=""
 while [[ $# -gt 0 ]]; do
   case "$1" in
     -m) model="$2"; shift ;;
-    -f) out="$2"; shift ;;
+    --output-raw) raw=1 ;;
   esac
   shift
 done
+[[ -n "$raw" ]] || exit 2
 printf '%s\n' "$(basename "$model")" >>"$D/piper.log"
-tr '\n' ' ' | sed 's/ *$//' >"$out"
+tr '\n' ' ' | sed 's/ *$//'
 SH
   # pw-play: logs "start|<text>|<.loh/speaking>", waits while $D/hold exists,
   # then logs "end|<text>".

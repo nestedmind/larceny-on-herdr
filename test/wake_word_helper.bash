@@ -10,7 +10,7 @@
 wake_setup() {
   voice_setup wake-word.sh wake_word.py crew.sh
   local t p
-  for t in python3 sh; do
+  for t in python3 sh nice; do
     p="$(type -P "$t")"
     ln -sf "$p" "$BIN/$t"
   done
@@ -31,7 +31,7 @@ SH
 SH
 
   cat >"$D/engine.py" <<'PY'
-import array, os
+import array, os, time
 
 D = os.environ["D"]
 
@@ -47,6 +47,9 @@ class Engine:
         return 1.0 if array.array("h", frame)[0] else 0.0
 
     def transcribe(self, pcm, hotwords="", final=False):
+        if os.path.exists(D + "/slow"):  # a transcriber that takes its time
+            with open(D + "/slow") as f:
+                time.sleep(float(f.read()))
         samples = array.array("h", pcm)
         ids = []
         for v in samples[::512]:

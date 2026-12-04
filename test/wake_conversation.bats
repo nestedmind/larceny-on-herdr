@@ -138,13 +138,53 @@ note_conversation() { printf 'sh cat "$WS/.loh/conversation" >>"$D/seen" 2>/dev/
 
 # ---- noise ----
 
-@test "a snippet of fewer than 2 words is not sent, chimes not and does not end the conversation" {
+# A short follow-up is said after a second of quiet: the fake microphone is ahead
+# of the listener, and the first message's chime would else be silenced over it.
+
+@test "a follow-up of one real word is sent" {
+  local said
+  for said in "Yes." "no" "Okay." "Merge." "Um, yes." "Her." "2"; do
+    : >"$D/calls.log"
+    heard "Scofield, hello." "$said"
+    talk "quiet 1" "say 2 0.5" "quiet 3.5"
+    diff <(calls) <(printf '%s\n' 'chime|play' 'say|--queue|scofield|🎙 Hello.|from=' 'chime|play' "say|--queue|scofield|🎙 ${said^}|from=") ||
+      { echo "not sent: $said"; return 1; }
+  done
+}
+
+@test "filler, stretched or not, and text with no words are not sent" {
+  local said
+  for said in "Um." "uh," "Er." "Hmm." "Hmmm." "mm" "Ah!" "Oh." "Huh?" "Uhh..." "Ummm" "Errr" "Mmmm" "Ahh" "Ohhh" "Huhh" "Um, uh, hmm." "Uh-huh." "..." "?!" "♪"; do
+    : >"$D/calls.log"
+    : >"$D/transcribe.log"
+    heard "Scofield, hello." "$said"
+    talk "quiet 1" "say 2 0.5" "quiet 3.5"
+    # The first message and the follow-up were each looked at and written out.
+    [ "$(wc -l <"$D/transcribe.log")" -ge 4 ] || { echo "not heard: $said"; return 1; }
+    [ "$(sent | wc -l)" -eq 1 ] || { echo "sent: $said"; return 1; }
+    [ "$(calls | grep -c '^chime')" -eq 1 ] || { echo "chimed: $said"; return 1; }
+    # No mark but how the first message ended.
+    [[ "$(cat "$WS/.loh/listening" 2>/dev/null || echo "- sent")" == *" sent" ]]
+  done
+}
+
+@test "a long one-word follow-up gets its chime while it is still being spoken, and filler that goes on does not" {
+  heard "Scofield, hello." "merge" "" "um" "the build"
+  talk "quiet 1" "say 2 3" ran "say 3 1" "quiet 3.5"
+  [ "$(grep -c '^chime' "$D/ran")" -eq 2 ]
+  : >"$D/calls.log"
+  talk "quiet 1" "say 4 3" ran "say 5 1" "quiet 3.5"
+  [ "$(grep -c '^chime' "$D/ran")" -eq 1 ]
+  [ "$(sent | tail -n 1)" = 'say|--queue|scofield|🎙 Um the build|from=' ]
+}
+
+@test "filler is not sent, chimes not and does not end the conversation" {
   heard "Scofield, hello." "Hmm." "" "how is #854"
-  talk "say 2 0.5" "quiet 3.5" "say 3 0.5" "quiet 3.5" "say 4 1.5" "quiet 3.5"
+  talk "quiet 1" "say 2 0.5" "quiet 3.5" "say 3 0.5" "quiet 3.5" "say 4 1.5" "quiet 3.5"
   diff <(calls) <(printf '%s\n' 'chime|play' 'say|--queue|scofield|🎙 Hello.|from=' 'chime|play' "$follow")
 }
 
-@test "snippets do not stretch the window" {
+@test "filler does not stretch the window" {
   heard "Scofield, hello." "Hmm." "how is #854"
   talk "quiet 15" "say 2 0.5" "quiet 15" "say 2 0.5" "quiet 3.5" "say 3 1.5" "quiet 3.5"
   [ "$(sent | wc -l)" -eq 1 ]

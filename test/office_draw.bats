@@ -619,6 +619,26 @@ const all = (n, out = []) => { out.push(n); for (const k of n.kids) if (k && k.n
 const mark = (k) => all(draw.listeningEl({ id: "sheba", state: "idle" }, k, world).node);
 const ids = (k) => mark(k).map((n) => n.props.id && n.props.id[0]).filter(Boolean);'
 
+@test "a voice mark's bubble is built once and reused by every render, and again only for another scale or place" {
+  run draw_js '
+const world = (await import("./crew.mjs")).worldFor(["api"]);
+const out = [];
+for (const fn of [draw.listeningEl, draw.sentEl, draw.thinkingEl, draw.speakingEl]) {
+  const p = { id: "sheba", state: "idle" };
+  fn(p, 3, world);
+  const first = log.builds;
+  fn(p, 3, world); fn({ id: "amy", state: "idle" }, 3, world);
+  out.push(log.builds - first);
+}
+const n = log.builds;
+draw.listeningEl({ id: "sheba", state: "idle" }, 5, world);
+const scaled = log.builds - n;
+draw.listeningEl({ id: "sheba", state: "idle", tag: { up: true } }, 5, world);
+console.log(n > 0, out.join(","), scaled > 0, log.builds - n > scaled);'
+  [ "$status" -eq 0 ]
+  [ "$output" = "true 0,0,0,0 true true" ]
+}
+
 @test "the listening mark is an ear that pulses, and no microphone, at the smallest and the largest scale" {
   run draw_js "$listen_look"'
 for (const k of [1, 8]) {
