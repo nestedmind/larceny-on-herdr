@@ -145,3 +145,29 @@ PY
     [[ "$(sent)" == *"heck it."* ]]
   done
 }
+
+# The load report (#232) reads these lines. None of them holds what was said.
+@test "each transcription logs its audio, how long it took and how far behind the listener was" {
+  utterance "Amy, is it merged?"
+  local line='transcribed ([0-9]+\.[0-9]) s of audio \((quick|final)\) in ([0-9]+\.[0-9]{2}) s, lag ([0-9]+\.[0-9]{2}) s$'
+  [ "$(grep -c ' s of audio ' <<<"$output")" -eq 1 ] || { echo "$output"; return 1; }
+  [[ "$(grep ' s of audio ' <<<"$output")" =~ $line ]]
+  # 1.5 s said, with the half second kept from before it and the pause it was written in.
+  [ "${BASH_REMATCH[2]}" = final ]
+  awk -v s="${BASH_REMATCH[1]}" 'BEGIN { exit !(s >= 1.5 && s <= 2.6) }'
+  [[ "$output" != *"merged"* ]]
+}
+
+@test "a listener held on one frame says how far behind it is, and when it has caught up" {
+  echo 2.5 >"$D/slow"
+  utterance "Amy, is it merged?"
+  local behind='behind: lag ([0-9]+\.[0-9]) s, ([0-9]+) frames waiting, ([0-9]+\.[0-9]) s on one frame$'
+  [[ "$(grep ' behind: ' <<<"$output" | head -n 1)" =~ $behind ]] || { echo "$output"; return 1; }
+  awk -v lag="${BASH_REMATCH[1]}" -v held="${BASH_REMATCH[3]}" 'BEGIN { exit !(lag >= 1 && held >= 1) }'
+  grep -Eq ' caught up: behind for [0-9]+\.[0-9] s, lag at most [0-9]+\.[0-9] s$' <<<"$output"
+}
+
+@test "a listener that keeps up says nothing of being behind" {
+  utterance "Amy, is it merged?"
+  [[ "$output" != *"behind"* && "$output" != *"caught up"* ]]
+}
