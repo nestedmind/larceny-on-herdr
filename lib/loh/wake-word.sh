@@ -25,8 +25,8 @@
 #
 # The setting is <workspace>/.loh/wake-word ("on" or "off"). There is one
 # listener per workspace, in its own session like the `loh speak` player, so it
-# outlives the turn or terminal that started it. It runs at low priority (nice
-# 10), as does what it starts. In <workspace>/.loh/wake/:
+# outlives the turn or terminal that started it. It runs in the voice class
+# (class_argv in common.sh), as does what it starts. In <workspace>/.loh/wake/:
 # `lock` guards starting and ending it; the listener holds `worker.lock` while
 # it lives and worker.pid is its process group; `ready` is there once it
 # listens; `why` is the word a failed start gave; `log` is what it did (never
@@ -82,7 +82,6 @@ check_tools() {
   engine_python >/dev/null || fail no-engine
   need jq
   need setsid
-  need nice
 }
 
 # lock: one start or end at a time.
@@ -102,8 +101,10 @@ launch() {
   # A look at the lock (wake_running) holds it for an instant, so wait for it.
   exec 7>"$dir/worker.lock"
   flock -w 2 7 || die "cannot take the listener's lock"
-  # At low priority: its transcribing must never cut off the office's render.
-  LOH_WORKSPACE="$root" LOH_WAKE_WORKER=1 setsid nice -n 10 bash "${BASH_SOURCE[0]}" \
+  # In the voice class, whose cap the kernel holds: its transcribing must never
+  # cut off the office's render. (`nice` only ordered it among the crew's own.)
+  class_argv voice listener
+  LOH_WORKSPACE="$root" LOH_WAKE_WORKER=1 setsid ${CLASS_ARGV[@]+"${CLASS_ARGV[@]}"} bash "${BASH_SOURCE[0]}" \
     </dev/null >"$dir/log" 2>&1 3>&- 8>&- &
   printf '%s\n' "$!" >"$dir/worker.pid"
   exec 7>&-

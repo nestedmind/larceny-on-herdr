@@ -127,6 +127,23 @@ sample_rate() {
   printf '%s\n' "$rate"
 }
 
+# piper_words: set PIPER to the words that run piper. A piper that is a Python
+# script (as `uv tool install piper-tts` leaves it) is run by its own Python
+# through piper_threads.py, which holds it to LOH_VOICE_THREADS threads
+# (default 2); any other piper is run as it is.
+piper_words() {
+  local tool line threads="${LOH_VOICE_THREADS:-2}"
+  [[ "$threads" =~ ^[1-9][0-9]*$ ]] || die "LOH_VOICE_THREADS must be a whole number above zero, got: $threads"
+  PIPER=(piper)
+  tool="$(command -v piper)" || return 0
+  { IFS= read -r line <"$tool"; } 2>/dev/null || return 0
+  [[ "$line" == '#!'/* ]] || return 0
+  line="${line#'#!'}"
+  # Its first line names a Python only when the script itself is Python.
+  [[ -x "$line" ]] && grep -qE '^(import|from) ' "$tool" 2>/dev/null || return 0
+  PIPER=("$line" -I -B "$(dirname "${BASH_SOURCE[0]}")/piper_threads.py" "$threads")
+}
+
 # play_stream <name> <text> <rate>: play the raw audio on stdin as it comes. The
 # speaking mark goes up with the first of it, so nothing is shown, and the wake
 # word is not deafened, while the voice is still loading; with no audio at all,
@@ -145,7 +162,7 @@ play_stream() {
 
 # play: work through the queue. Only the detached player runs this.
 play() {
-  local item name text model
+  local item name text model PIPER
   exec 8>"$dir/lock"
   flock 8
   exec 9>"$dir/worker.lock"
@@ -153,6 +170,7 @@ play() {
   printf '%s\n' "$$" >"$dir/worker.pid"
   rm -f "$root/.loh/speaking"
   flock -u 8
+  piper_words
   while :; do
     flock 8
     item="$(next_item)"
@@ -169,7 +187,7 @@ play() {
     flock -u 8
     model="$(voice_model "$(voice_of "$root" "$name" | cut -d' ' -f2)")"
     # A voice that cannot be made or played is skipped; the queue goes on.
-    printf '%s\n' "$text" | piper -m "$model" --output-raw 2>/dev/null 8>&- |
+    printf '%s\n' "$text" | "${PIPER[@]}" -m "$model" --output-raw 2>/dev/null 8>&- |
       play_stream "$name" "$text" "$(sample_rate "$model")" 8>&- || true
     rm -f "$root/.loh/speaking" "$dir/current.txt"
     thinking_read "$root" "$name" # still up when there was no audio
@@ -232,6 +250,7 @@ text="$(printf '%s\n' "$*" | readable)"
 }
 
 for tool in piper pw-play flock setsid jq; do need "$tool"; done
+piper_words # a thread count that cannot be used is refused here, not in the player
 model="$(voice_model "$(voice_of "$root" "$name" | cut -d' ' -f2)")"
 [[ -f "$model" ]] || die "voice model not found: $model"
 
@@ -250,6 +269,8 @@ flock -u 8
 exec 8>&-
 
 # A player that is already at work leaves at once; see play. fd 3 is closed so
-# a caller waiting on it (bats does) is not held for as long as the voice.
-LOH_WORKSPACE="$root" LOH_SPEAK_WORKER=1 setsid bash "${BASH_SOURCE[0]}" \
+# a caller waiting on it (bats does) is not held for as long as the voice. The
+# player, and so piper and pw-play, runs in the voice class (class_argv).
+class_argv voice speak
+LOH_WORKSPACE="$root" LOH_SPEAK_WORKER=1 setsid ${CLASS_ARGV[@]+"${CLASS_ARGV[@]}"} bash "${BASH_SOURCE[0]}" \
   </dev/null >/dev/null 2>&1 3>&- &

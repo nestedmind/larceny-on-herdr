@@ -10,7 +10,7 @@
 wake_setup() {
   voice_setup wake-word.sh wake_word.py crew.sh
   local t p
-  for t in python3 sh nice; do
+  for t in python3 sh; do
     p="$(type -P "$t")"
     ln -sf "$p" "$BIN/$t"
   done

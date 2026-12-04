@@ -336,3 +336,95 @@ SH
   run --separate-stderr loh_v speak '../x' hi
   [ "$status" -eq 2 ]
 }
+
+# piper is a Python program whose ONNX Runtime starts a thread for every CPU:
+# 43 CPU-seconds for a 600-character reply. Held to two threads it took 4, and
+# was no slower to its first audio (#234). loh runs it through piper_threads.py.
+python_piper() {
+  # A piper that is a Python script, as `uv tool install piper-tts` leaves it.
+  cat >"$BIN/pypython" <<'SH'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >>"$D/python.log"
+shift 4 # -I -B <piper_threads.py> <threads>
+exec "$BIN/piper-real" "$@"
+SH
+  chmod +x "$BIN/pypython"
+  mv "$BIN/piper" "$BIN/piper-real"
+  printf '#!%s\nimport sys\n' "$BIN/pypython" >"$BIN/piper"
+  chmod +x "$BIN/piper"
+}
+
+@test "a piper that is a Python script is run with two threads, through piper_threads.py" {
+  python_piper
+  run --separate-stderr loh_v speak amy "Hello Matt."
+  [ "$status" -eq 0 ]
+  all_done 1
+  grep -q '^end|Hello Matt\.$' "$D/play.log"
+  [ "$(cat "$D/python.log")" = "-I -B $PLUGIN_TREE/lib/loh/piper_threads.py 2 -m $LOH_VOICES_DIR/en_GB-jenny_dioco-medium.onnx --output-raw" ]
+}
+
+@test "LOH_VOICE_THREADS sets piper's threads, and must be a number" {
+  python_piper
+  LOH_VOICE_THREADS=3 run --separate-stderr loh_v speak amy "Hello Matt."
+  all_done 1
+  grep -q "piper_threads.py 3 -m " "$D/python.log"
+  LOH_VOICE_THREADS=many run --separate-stderr loh_v speak amy "Hello Matt."
+  [ "$status" -eq 1 ]
+  [[ "$stderr" == *"LOH_VOICE_THREADS must be a whole number above zero, got: many"* ]]
+}
+
+@test "a piper that is not a Python script is run as it is" {
+  run --separate-stderr loh_v speak amy "Hello Matt."
+  all_done 1
+  [ ! -e "$D/python.log" ]
+  [ "$(cat "$D/piper.log")" = en_GB-jenny_dioco-medium.onnx ]
+}
+
+@test "the player runs in a scope of the voice class" {
+  printf '#!/usr/bin/env bash\nexit 0\n' >"$BIN/systemctl"
+  cat >"$BIN/systemd-run" <<'SH'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >>"$D/systemd-run.log"
+while [[ $# -gt 0 && "$1" != -- ]]; do shift; done
+shift
+exec "$@"
+SH
+  chmod +x "$BIN/systemctl" "$BIN/systemd-run"
+  LOH_CLASSES=on XDG_RUNTIME_DIR="$BATS_TEST_TMPDIR" run --separate-stderr loh_v speak amy "Hello Matt."
+  [ "$status" -eq 0 ]
+  all_done 1
+  grep -qE -- "^--user --scope --quiet --slice=loh_voice\.slice --unit=loh-voice-speak-[0-9]+-[0-9]+ -- bash $PLUGIN_TREE/lib/loh/speak\.sh\$" "$D/systemd-run.log"
+}
+
+@test "piper_threads.py holds ONNX Runtime and the maths libraries to the threads it is given, then runs piper" {
+  mkdir -p "$BATS_TEST_TMPDIR/py/piper"
+  cat >"$BATS_TEST_TMPDIR/py/onnxruntime.py" <<'PY'
+class SessionOptions:
+    intra_op_num_threads = 0
+    inter_op_num_threads = 0
+
+
+class InferenceSession:
+    def __init__(self, model, sess_options=None, providers=None):
+        self.options = sess_options
+PY
+  : >"$BATS_TEST_TMPDIR/py/piper/__init__.py"
+  cat >"$BATS_TEST_TMPDIR/py/piper/__main__.py" <<'PY'
+import os, sys
+import onnxruntime
+
+
+def main():
+    mine = onnxruntime.SessionOptions()
+    mine.graph = "kept"
+    for s in (onnxruntime.InferenceSession("m.onnx"), onnxruntime.InferenceSession("m.onnx", sess_options=mine)):
+        print(s.options.intra_op_num_threads, s.options.inter_op_num_threads, getattr(s.options, "graph", "-"))
+    print(os.environ["OMP_NUM_THREADS"], os.environ["OPENBLAS_NUM_THREADS"], sys.argv[1:])
+    return 7
+PY
+  PYTHONPATH="$BATS_TEST_TMPDIR/py" run python3 "$REPO_ROOT/lib/loh/piper_threads.py" 2 -m voice.onnx --output-raw
+  [ "$status" -eq 7 ] || { echo "$output"; return 1; }
+  [ "${lines[0]}" = "2 1 -" ]
+  [ "${lines[1]}" = "2 1 kept" ]
+  [ "${lines[2]}" = "2 2 ['-m', 'voice.onnx', '--output-raw']" ]
+}
