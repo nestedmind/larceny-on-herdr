@@ -18,16 +18,25 @@ teardown() { wake_teardown; }
 wake_log() { cat "$WS/.loh/wake/log"; }
 sent_count() { [ "$(sent | wc -l)" -eq "$1" ]; }
 
-@test "a quick look that never returns is abandoned at its deadline, and the next message is heard and sent" {
+@test "a quick look that never returns is abandoned at its deadline, the message is looked at again at its end, and the next is sent too" {
   : >"$D/hang"
   heard "Amy, the first one is long." "Amy, the second."
   plan "say 1 3" "quiet 3.5" "say 2 1.5" "quiet 3.5"
   listen_through
   [[ "$output" =~ transcription\ abandoned\ after\ 0\.[5-9]\ s\ \(2\.[0-9]\ s\ of\ audio\):\ number\ 1, ]] || { echo "$output"; return 1; }
   grep -qE ' the transcriber is ready again, after [0-9.]+ s$' <<<"$output"
-  # The first was never known to be for anyone: nothing is said of it.
-  [ "$(sent)" = 'say|--queue|amy|🎙 The second.|from=' ]
-  [[ "$(calls)" != *"didn't catch"* ]]
+  [ "$(sent)" = $'say|--queue|amy|🎙 The first one is long.|from=\nsay|--queue|amy|🎙 The second.|from=' ] || { sent; return 1; }
+}
+
+@test "speech whose words never come, at its start and at its end, is not heard, and the log says so" {
+  echo "1 2" >"$D/hang-calls"
+  export LOH_WAKE_PATIENCE_MAX=1 LOH_WAKE_BACKLOG=60
+  heard "Amy, the first one is long." "Amy, the second."
+  plan "say 1 3" "quiet 3.5" "say 2 1.5" "quiet 3.5"
+  listen_through
+  [ "$(grep -c ' transcription abandoned after ' <<<"$output")" -eq 2 ] || { echo "$output"; return 1; }
+  grep -q ' did not catch what was said: its words never came$' <<<"$output"
+  [ "$(sent)" = 'say|--queue|amy|🎙 The second.|from=' ] || { echo "$output"; return 1; }
 }
 
 @test "a message whose words never come back is not caught, and Matt is told" {
@@ -324,4 +333,39 @@ SH
   local n
   n="$(wc -l <"$D/record.log")"
   ((n >= 3 && n <= 6)) || { echo "$n starts"; echo "$output"; return 1; }
+}
+
+# Each worker lost has its own stretch of kept audio (#246 r3).
+@test "what is said while a worker loads is still heard when a second transcription is abandoned before the listener gets to it" {
+  export LOH_WAKE_BACKLOG=0.3
+  cat >>"$D/engine.py" <<'PY'
+
+
+def load(self):
+    if os.path.exists(D + "/loaded"):
+        time.sleep(1.5)  # every worker after the first
+    open(D + "/loaded", "w").close()
+
+
+Engine.load = load
+PY
+  # The look at the first speech hangs, and so does the look at the second,
+  # which was said, as the message was, while the first new worker loaded.
+  echo "1 3" >"$D/hang-calls"
+  heard "blah blah blah" "more blah blah" "Amy, the third."
+  plan "say 1 3" "quiet 3.5" "sh sleep 0.3" "say 2 3" "quiet 3.5" "say 3 1.5" "quiet 3.5"
+  listen_through
+  [ "$(grep -c ' transcription abandoned after ' <<<"$output")" -eq 2 ] || { echo "$output"; return 1; }
+  [ "$(sent)" = 'say|--queue|amy|🎙 The third.|from=' ] || { echo "$output"; return 1; }
+}
+
+@test "a microphone that stalls and closes while audio is being dropped reads as a closed microphone" {
+  echo 1 >"$D/slow"
+  export LOH_WAKE_QUICK_DEADLINE=5 LOH_WAKE_BACKLOG=0.2
+  heard "blah blah blah"
+  plan "say 1 3" "quiet 3.5" "sh sleep 1.5"
+  listen_through
+  [[ "$output" == *" dropped "*"the microphone closed" ]] || { echo "$output"; return 1; }
+  [[ "$output" != *no-engine* ]]
+  [ ! -e "$WS/.loh/wake/why" ]
 }

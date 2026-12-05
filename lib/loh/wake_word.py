@@ -546,6 +546,7 @@ class Speech:
         self.looked = False
         self.drop = False  # nothing more of it is kept or looked at
         self.ahead = None  # the draft being written, until its words are back
+        self.again = False  # the look for a name was abandoned: it is looked at again at its end
         self.lost = False  # its last transcription was abandoned
 
     def pcm(self):
@@ -670,7 +671,7 @@ class Ears:
         self.patience = 1  # how many times longer the deadlines are (see above)
         self.abandoned = None  # when a transcription was last abandoned,
         self.count = 0  # and how many have been
-        self.spared = None  # (from, to): audio of then is not dropped as backlog (lose)
+        self.spared = []  # [from, to] times: audio of then is not dropped as backlog (lose)
 
     def start(self):
         self.life += 1
@@ -793,8 +794,8 @@ class Ears:
             self.ready, self.fails = True, 0
             if self.life > 1:
                 log("the transcriber is ready again, after %.1f s" % (at - self.started))
-            if self.spared:
-                self.spared = (self.spared[0], at)
+            if self.spared and self.spared[-1][1] is None:
+                self.spared[-1][1] = at
         elif "error" in answer:
             raise EngineError(answer["error"])
         elif a is not None:
@@ -811,22 +812,27 @@ class Ears:
         """The worker is gone, and what it had has no words. The time that
         took, and a new worker's load, is not Matt's doing: what he said from
         then until the new worker is ready is not dropped as backlog (kept).
-        What comes after that is, as before."""
+        What comes after that is, as before. There is one such stretch for
+        each worker lost, kept until the listener has heard past it (passed)."""
         since = time.monotonic()
         if a is not None:
             a.lost = a.done = True
             self.flying = None
             since = a.sent
-        if self.spared and self.spared[1] is None:
-            since = min(since, self.spared[0])  # a worker that died as it loaded
-        self.spared = (since, None)
+        if self.spared and self.spared[-1][1] is None:
+            # A worker that died as it loaded: the stretch goes on.
+            self.spared[-1][0] = min(since, self.spared[-1][0])
+        else:
+            self.spared.append([since, None])
 
     def kept(self, at):
         """True for audio of time `at` that is not to be dropped as backlog."""
-        if not self.spared:
-            return False
-        since, until = self.spared
-        return at >= since and (until is None or at <= until)
+        return any(at >= since and (until is None or at <= until) for since, until in self.spared)
+
+    def passed(self, at):
+        """The listener has come to the audio of time `at`: the stretches that
+        ended before it are done with."""
+        self.spared = [w for w in self.spared if w[1] is None or w[1] >= at]
 
     def abandon(self):
         """The deadline passed: end the worker and start another."""
@@ -1024,7 +1030,7 @@ class Listener:
     def hear(self, s, ended):
         if not s.drop:
             # In a pause too short to have been written, the look waits for it.
-            head = s.length >= HEAD and not 0 < s.pause < QUIET
+            head = s.length >= HEAD and not 0 < s.pause < QUIET and not s.again
             if self.waiting is None and not s.looked and (ended or head):
                 self.look_for_name(s, ended)
             elif ended:
@@ -1041,6 +1047,15 @@ class Listener:
         s.looked = True
         names = self.crew.names()
         text = self.words(s, ended)
+        if s.lost:
+            # Its words never came, so nobody knows who it was for. Once more
+            # when it has ended; after that it is not heard, and the log says so.
+            if ended:
+                log("did not catch what was said: its words never came")
+                s.forget()
+            else:
+                s.looked, s.again = False, True
+            return
         found = addressed(text, names)
         if found:
             s.named = True
@@ -1391,55 +1406,51 @@ def main():
                 f.write("ready\n")
             log("listening")
             threading.Thread(target=watch, daemon=True).start()
-            item = heard.get()
+            # With no message being heard, what is far behind is not worth
+            # hearing late: it is dropped, so the listener is at the microphone
+            # again at once. Not what came while a worker was held on what it
+            # never answered and while another loaded (Ears.lose): what Matt
+            # said meanwhile is heard. Whatever is dropped is in the log: one
+            # line for a spell of it, one every few seconds of a long one, and
+            # the last when the listener stops, however it stops.
             dropped = behind = since = latest = 0
 
-            def said(dropped, behind):
-                log("dropped %.1f s of audio: %.1f s behind with no message being heard"
-                    % (dropped * FRAME_SAMPLES / RATE, behind))
+            def say_dropped():
+                nonlocal dropped
+                if dropped:
+                    log("dropped %.1f s of audio: %.1f s behind with no message being heard"
+                        % (dropped * FRAME_SAMPLES / RATE, behind))
+                dropped = 0
 
             def following():
-                """The next frame. What was dropped is said after a second
-                without one, also when no frame comes."""
-                nonlocal dropped
+                """The next frame, or None when the microphone has closed. What
+                was dropped is said after a second without a frame."""
                 if dropped:
                     try:
                         return heard.get(timeout=1)
                     except queue.Empty:
-                        said(dropped, behind)
-                        dropped = 0
+                        say_dropped()
                 return heard.get()
 
-            while item is not None:
-                # With no message being heard, what is far behind is not worth
-                # hearing late: it is dropped, so the listener is at the
-                # microphone again at once. Not what came while a worker was
-                # held on what it never answered and while another loaded
-                # (Ears.lose): what Matt said meanwhile is heard.
-                ears.take()  # what the worker said meanwhile: that it is ready, or gone
-                was = dropped
-                while (
-                    item is not None
-                    and listener.idle()
-                    and time.monotonic() - item[5] > backlog
-                    and not ears.kept(item[5])
-                ):
-                    if not dropped:
-                        behind, since = time.monotonic() - item[5], time.monotonic()
-                    dropped, latest = dropped + 1, time.monotonic()
+            try:
+                item = heard.get()
+                while item is not None:
+                    ears.take()  # what the worker said meanwhile: that it is ready, or gone
+                    ears.passed(item[5])
+                    now = time.monotonic()
+                    if listener.idle() and now - item[5] > backlog and not ears.kept(item[5]):
+                        if not dropped:
+                            behind, since = now - item[5], now
+                        dropped, latest = dropped + 1, now
+                    else:
+                        pace.take(item[5])
+                        listener.feed(*item)
+                        pace.done()
+                    if dropped and (now - latest >= 1 or now - since >= LATE_EVERY):
+                        say_dropped()
                     item = following()
-                # One line for a spell of it, and one every few seconds of a long one.
-                if dropped and (time.monotonic() - latest >= 1 or time.monotonic() - since >= LATE_EVERY):
-                    said(dropped, behind)
-                    dropped = 0
-                if dropped != was:
-                    continue
-                pace.take(item[5])
-                listener.feed(*item)
-                pace.done()
-                item = following()
-            if dropped:
-                said(dropped, behind)
+            finally:
+                say_dropped()
             listener.end()
             pace.look()  # a listener that was behind says it has caught up
         except Exception as e:  # the engine, after an upgrade or on bad input

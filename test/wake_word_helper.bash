@@ -52,6 +52,14 @@ class Engine:
     def transcribe(self, pcm, hotwords="", final=False):
         # A transcription that never ends: the next one, or the next of a
         # message's whole words. Once: the worker that takes over is not held.
+        # hang-calls: the transcriptions that never end, by their number
+        # ("1 3": the first and the third asked of any worker).
+        if os.path.exists(D + "/hang-calls"):
+            with open(D + "/calls-asked", "a") as f:
+                f.write("x")
+            with open(D + "/hang-calls") as f:
+                if str(os.path.getsize(D + "/calls-asked")) in f.read().split():
+                    time.sleep(60)
         for name in ("hang", "hang-final" if final else ""):
             if name and os.path.exists(D + "/" + name):
                 os.remove(D + "/" + name)
