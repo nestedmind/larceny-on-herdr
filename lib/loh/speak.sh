@@ -130,7 +130,8 @@ sample_rate() {
 # piper_words: set PIPER to the words that run piper. A piper that is a Python
 # script (as `uv tool install piper-tts` leaves it) is run by its own Python
 # through piper_threads.py, which holds it to LOH_VOICE_THREADS threads
-# (default 2); any other piper is run as it is.
+# (default 2); any other piper is run as it is. A piper_threads.py that turns
+# out not to work (another Python layout, a later piper) is dropped by `play`.
 piper_words() {
   local tool line threads="${LOH_VOICE_THREADS:-2}"
   [[ "$threads" =~ ^[1-9][0-9]*$ ]] || die "LOH_VOICE_THREADS must be a whole number above zero, got: $threads"
@@ -162,7 +163,7 @@ play_stream() {
 
 # play: work through the queue. Only the detached player runs this.
 play() {
-  local item name text model PIPER
+  local item name text model why PIPER
   exec 8>"$dir/lock"
   flock 8
   exec 9>"$dir/worker.lock"
@@ -187,8 +188,20 @@ play() {
     flock -u 8
     model="$(voice_model "$(voice_of "$root" "$name" | cut -d' ' -f2)")"
     # A voice that cannot be made or played is skipped; the queue goes on.
-    printf '%s\n' "$text" | "${PIPER[@]}" -m "$model" --output-raw 2>/dev/null 8>&- |
+    printf '%s\n' "$text" | "${PIPER[@]}" -m "$model" --output-raw 2>"$dir/piper.err" 8>&- |
       play_stream "$name" "$text" "$(sample_rate "$model")" 8>&- || true
+    # No audio at all from piper_threads.py: plain piper makes this reply and
+    # the rest, and the log says why, once. A reply must not be silently lost
+    # to the thread limit.
+    if [[ ${#PIPER[@]} -gt 1 && ! -s "$dir/current.first" ]]; then
+      why="$(tail -n 1 "$dir/piper.err" 2>/dev/null | cut -c1-200)" || why=""
+      printf '%s piper_threads.py made no audio (%s); piper runs as it is, with no thread limit\n' \
+        "$(date '+%Y-%m-%d %H:%M:%S')" "${why:-no error given}" >>"$dir/log"
+      PIPER=(piper)
+      printf '%s\n' "$text" | piper -m "$model" --output-raw 2>/dev/null 8>&- |
+        play_stream "$name" "$text" "$(sample_rate "$model")" 8>&- || true
+    fi
+    rm -f "$dir/piper.err"
     rm -f "$root/.loh/speaking" "$dir/current.txt"
     thinking_read "$root" "$name" # still up when there was no audio
   done

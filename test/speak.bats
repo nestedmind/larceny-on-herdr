@@ -342,9 +342,20 @@ SH
 # was no slower to its first audio (#234). loh runs it through piper_threads.py.
 python_piper() {
   # A piper that is a Python script, as `uv tool install piper-tts` leaves it.
+  # Its Python: given piper_threads.py it is the held piper, which fails while
+  # $D/wrapper-fails exists; given the piper script itself it is plain piper.
   cat >"$BIN/pypython" <<'SH'
 #!/usr/bin/env bash
+if [[ "$1" != -I ]]; then
+  shift # the piper script
+  echo plain >>"$D/python.log"
+  exec "$BIN/piper-real" "$@"
+fi
 printf '%s\n' "$*" >>"$D/python.log"
+if [[ -e "$D/wrapper-fails" ]]; then
+  echo "ModuleNotFoundError: No module named 'onnxruntime'" >&2
+  exit 1
+fi
 shift 4 # -I -B <piper_threads.py> <threads>
 exec "$BIN/piper-real" "$@"
 SH
@@ -371,6 +382,22 @@ SH
   LOH_VOICE_THREADS=many run --separate-stderr loh_v speak amy "Hello Matt."
   [ "$status" -eq 1 ]
   [[ "$stderr" == *"LOH_VOICE_THREADS must be a whole number above zero, got: many"* ]]
+}
+
+# A piper that piper_threads.py cannot run (another Python layout, a later piper)
+# must not leave every reply silent (#241 review).
+@test "when piper_threads.py makes no audio, the reply is made by piper as it is, and the player's log says so once" {
+  python_piper
+  : >"$D/wrapper-fails"
+  loh_v speak amy "First."
+  loh_v speak amy "Second."
+  all_done 2
+  grep -q '^end|First\.$' "$D/play.log"
+  grep -q '^end|Second\.$' "$D/play.log"
+  # The held piper was tried once; after that the player went straight to plain piper.
+  [ "$(grep -c 'piper_threads.py' "$D/python.log")" -eq 1 ]
+  [ "$(grep -c '^plain$' "$D/python.log")" -eq 2 ]
+  [ "$(grep -c "piper_threads.py made no audio (ModuleNotFoundError: No module named 'onnxruntime'); piper runs as it is, with no thread limit" "$WS/.loh/speak/log")" -eq 1 ]
 }
 
 @test "a piper that is not a Python script is run as it is" {
@@ -417,7 +444,8 @@ import onnxruntime
 def main():
     mine = onnxruntime.SessionOptions()
     mine.graph = "kept"
-    for s in (onnxruntime.InferenceSession("m.onnx"), onnxruntime.InferenceSession("m.onnx", sess_options=mine)):
+    for s in (onnxruntime.InferenceSession("m.onnx"), onnxruntime.InferenceSession("m.onnx", sess_options=mine),
+              onnxruntime.InferenceSession("m.onnx", mine, ["CPU"]), onnxruntime.InferenceSession("m.onnx", None)):
         print(s.options.intra_op_num_threads, s.options.inter_op_num_threads, getattr(s.options, "graph", "-"))
     print(os.environ["OMP_NUM_THREADS"], os.environ["OPENBLAS_NUM_THREADS"], sys.argv[1:])
     return 7
@@ -426,5 +454,7 @@ PY
   [ "$status" -eq 7 ] || { echo "$output"; return 1; }
   [ "${lines[0]}" = "2 1 -" ]
   [ "${lines[1]}" = "2 1 kept" ]
-  [ "${lines[2]}" = "2 2 ['-m', 'voice.onnx', '--output-raw']" ]
+  [ "${lines[2]}" = "2 1 kept" ] # options given by position
+  [ "${lines[3]}" = "2 1 -" ]
+  [ "${lines[4]}" = "2 2 ['-m', 'voice.onnx', '--output-raw']" ]
 }

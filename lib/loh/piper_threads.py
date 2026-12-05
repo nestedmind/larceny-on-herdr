@@ -23,11 +23,19 @@ _session = onnxruntime.InferenceSession
 
 
 def session(*args, **kwargs):
-    """An InferenceSession with the thread count set, whatever options piper gave."""
-    options = kwargs.get("sess_options") or onnxruntime.SessionOptions()
+    """An InferenceSession with the thread count set, whatever options piper gave.
+
+    The options are InferenceSession's second argument, by position or as
+    `sess_options`.
+    """
+    by_position = len(args) > 1
+    options = (args[1] if by_position else kwargs.get("sess_options")) or onnxruntime.SessionOptions()
     options.intra_op_num_threads = int(threads)
     options.inter_op_num_threads = 1
-    kwargs["sess_options"] = options
+    if by_position:
+        args = (args[0], options) + args[2:]
+    else:
+        kwargs["sess_options"] = options
     return _session(*args, **kwargs)
 
 
