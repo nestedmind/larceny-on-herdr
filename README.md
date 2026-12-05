@@ -140,7 +140,7 @@ So loh starts batch work in a systemd user scope, inside one slice per class, an
 | Class | Slice | Who | Rule |
 |---|---|---|---|
 | batch | `loh_batch.slice` | each coder (`loh spawn`) and the reviewer (`loh up`), with everything they start, one scope each | at most `LOH_BATCH_QUOTA` of CPU together (default `200%`, two threads' worth), at most `LOH_BATCH_SCOPE_QUOTA` for each coder (default half the class's) and `LOH_BATCH_REVIEWER_QUOTA` for the reviewer (default the whole of it), and a fifth of the usual weight when CPUs are short |
-| voice | `loh_voice.slice` | the `loh speak` player (piper and `pw-play`) and the wake-word listener, one scope each | at most `LOH_VOICE_QUOTA` (default `400%`), at the usual weight |
+| voice | `loh_voice.slice` | the `loh speak` player (piper and `pw-play`) and the transcriber of the wake-word listener, one scope each | at most `LOH_VOICE_QUOTA` (default `400%`), at the usual weight |
 
 Everything else is left where it starts: the coordinator, Yoda, Sara, Maya, Opemipo and `loh-watch`.
 
