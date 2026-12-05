@@ -818,7 +818,9 @@ class Ears:
         if a is not None:
             a.lost = a.done = True
             self.flying = None
-            since = a.sent
+            # From the frame the listener had in hand when it asked: one that
+            # was behind has audio waiting from before the worker got it.
+            since = min(a.sent, a.asked - a.lag)
         if self.spared and self.spared[-1][1] is None:
             # A worker that died as it loaded: the stretch goes on.
             self.spared[-1][0] = min(since, self.spared[-1][0])
@@ -1024,7 +1026,8 @@ class Listener:
         self.ears.take(s.ahead if wait else None)
         if s.ahead.done:
             if not s.ahead.lost:
-                s.draft, s.written = s.ahead.text, s.ahead.finished
+                # Its words are here, whatever became of an earlier look.
+                s.draft, s.written, s.lost = s.ahead.text, s.ahead.finished, False
             s.ahead = None
 
     def hear(self, s, ended):

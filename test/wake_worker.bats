@@ -369,3 +369,30 @@ PY
   [[ "$output" != *no-engine* ]]
   [ ! -e "$WS/.loh/wake/why" ]
 }
+
+# The words written ahead count as its words, also after a lost look (#246 r4).
+@test "a message whose look for a name was abandoned is sent from the words written ahead in its closing pause" {
+  : >"$D/hang"
+  heard "Amy, the tests are green and the build is done."
+  # The head, where the look hangs; then the rest of it, said once the
+  # listener is at the microphone again, so its pause is written ahead.
+  plan "say 1 2.2" "sh sleep 0.5" "say 1 2" "quiet 0.7" "sh sleep 0.3" "quiet 3"
+  listen_through
+  [ "$(grep -c ' transcription abandoned after ' <<<"$output")" -eq 1 ] || { echo "$output"; return 1; }
+  [ "$(grep -c '|final$' "$D/transcribe.log")" -eq 1 ] || { cat "$D/transcribe.log"; return 1; }
+  [[ "$output" != *"did not catch"* ]] || { echo "$output"; return 1; }
+  [ "$(sent)" = 'say|--queue|amy|🎙 The tests are green and the build is done.|from=' ] || { echo "$output"; return 1; }
+}
+
+# The kept stretch starts at the frame the listener had in hand, not when the
+# request was sent: a listener that was behind has audio between the two (#246 r4).
+@test "a listener that was behind when a transcription was abandoned still hears what was queued by then" {
+  : >"$D/hang"
+  export LOH_WAKE_BACKLOG=0.2
+  heard "blah blah blah" "Amy, the second."
+  # All of it is at the microphone before the look at the first is asked for.
+  plan "say 1 3" "quiet 3.5" "say 2 1.5" "quiet 3.5"
+  listen_through
+  grep -q ' transcription abandoned after ' <<<"$output"
+  [ "$(sent)" = 'say|--queue|amy|🎙 The second.|from=' ] || { echo "$output"; return 1; }
+}
