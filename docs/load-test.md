@@ -12,7 +12,7 @@ loh loadtest
 
 1. A listener of its own, in a scratch workspace. Its microphone is a stand-in that plays piper voices, its speakers make no sound, and its one agent, amy, is a stand-in that takes whatever is sent. No real agent hears anything, and the workspace you run it from is only read.
 2. Two stand-ins for test suites, of eight processes each, that only use the CPU. `--suites` and `--workers` change that. They are batch work and are started as a coder is, each in a scope of the batch class (README, "Resource classes"); `LOH_CLASSES=off` starts them uncapped, which stalls a live listener for the length of the run.
-3. A probe of the office's render every 2 seconds: `herdr-app check` on a copy of the office with a crew of 11 and a chat of 40 turns open, in a scope beside herdr-app's own. It gives the milliseconds one render took in herdr's engine, or says that herdr cut the render off.
+3. A probe of the office's render every 2 seconds: `herdr-app check` on a copy of the office with a crew of 11 and a chat of 40 turns open, in a scope beside herdr-app's own. `herdr-app check` opens a window, so the probe runs on an X display of its own, made with `Xvfb` for the run, and never on the desktop, where each run showed as an app in the dock. Without `Xvfb` the probe is not run, and the report says so. It gives the milliseconds one render took in herdr's engine, or says that herdr cut the render off.
 4. "Amy, is the build green?" into the microphone.
 5. A reply, read aloud by `loh speak`.
 6. A minute of other people talking while that conversation is open (`--talk <seconds>`).

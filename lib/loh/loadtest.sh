@@ -14,7 +14,8 @@
 #     processes that only use the CPU (default 8), until the end. They are
 #     batch work, started as a coder is (class_argv in common.sh)
 #   - `herdr-app check` on a probe copy of the office every 2 seconds
-#     (loadtest/probe/main.js says what it times), until the end
+#     (loadtest/probe/main.js says what it times), until the end, on an X
+#     display of its own (Xvfb), never on the desktop
 #   - "Amy, <a message>" into the microphone
 #   - a reply read aloud by `loh speak`, once the message was sent
 #   - <seconds> of other people talking (default 60), while that conversation
@@ -171,7 +172,9 @@ report() {
     fi
     printf '  target: none cut off, 99th under 50 ms: %s\n' "$ok"
   else
-    echo "Office render (probe): not measured (herdr-app check did not run)"
+    line="herdr-app check did not run"
+    [[ ! -s "$r/probe.why" ]] || IFS= read -r line <"$r/probe.why"
+    echo "Office render (probe): not measured ($line)"
     missed+=("office render (probe, not measured)")
   fi
 
@@ -408,12 +411,39 @@ logged() {
 # in_scratch <loh args...>: loh, in the scratch workspace and with its stand-ins.
 in_scratch() { LOH_WORKSPACE="$run/ws" PATH="$run/bin:$PATH" "$LOH_ROOT/bin/loh" "$@"; }
 
+# probe_display_start: an X display of the probe's own (Xvfb), so that
+# `herdr-app check`, which opens a window, opens it where nobody looks: on the
+# desktop each run showed as an app in the dock (#248). False, with the reason
+# in $run/probe.why, when there is none: the probe is then not run at all.
+probe_display_start() {
+  local pid end
+  if ! command -v Xvfb >/dev/null 2>&1; then
+    echo "Xvfb is not installed, and the probe is never run on the desktop" >"$run/probe.why"
+    return 1
+  fi
+  # Xvfb picks a free display and writes its number to fd 3. With a time
+  # limit, as the suites have: a run that is killed outright ends nothing.
+  setsid timeout "$((talk + 300))" Xvfb -displayfd 3 -screen 0 1920x1080x24 -nolisten tcp 3>"$run/display" >/dev/null 2>&1 &
+  pid=$!
+  groups+=("$pid")
+  end=$((SECONDS + 10))
+  until [[ -s "$run/display" ]]; do
+    if ! kill -0 "$pid" 2>/dev/null || ((SECONDS >= end)); then
+      echo "Xvfb did not start, and the probe is never run on the desktop" >"$run/probe.why"
+      return 1
+    fi
+    sleep 0.1
+  done
+  IFS= read -r probe_display <"$run/display"
+}
+
 # probe_loop: time the probe's render every 2 seconds, where the app runs: in
-# a scope of its own beside herdr-app's when systemd can make one.
+# a scope of its own beside herdr-app's when systemd can make one, and on the
+# probe's own display.
 probe_loop() {
   local out
   while [[ ! -e "$run/stop" ]]; do
-    out="$("${probe_in[@]}" timeout 20 herdr-app check "$run/probe" 2>&1)" || true
+    out="$("${probe_in[@]}" env -u WAYLAND_DISPLAY DISPLAY=":$probe_display" timeout 20 herdr-app check "$run/probe" 2>&1)" || true
     if [[ "$out" =~ PROBE\ render=([0-9]+) ]]; then
       printf '%s %s\n' "$(date +%s)" "${BASH_REMATCH[1]}"
     elif [[ "$out" == *interrupted* ]]; then
@@ -438,7 +468,7 @@ finish() {
   in_scratch wake-word off >/dev/null 2>&1 || true
   if [[ -n "$keep" ]]; then
     mkdir -p "$keep"
-    for f in meta before after listener.log mic.log probe.log; do
+    for f in meta before after listener.log mic.log probe.log probe.why; do
       [[ ! -e "$run/$f" ]] || cp -r "$run/$f" "$keep/"
     done
   fi
@@ -552,7 +582,7 @@ EOF
   cp "$run/idle/mhz" "$run/idle/load" "$run/before/" 2>/dev/null || true
   rm -rf "$run/idle"
   probing=""
-  if [[ -d "$run/probe" ]]; then
+  if [[ -d "$run/probe" ]] && probe_display_start; then
     probe_loop &
     probing=$!
   fi
