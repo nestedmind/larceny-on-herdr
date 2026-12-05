@@ -421,8 +421,9 @@ probe_display_start() {
     echo "Xvfb is not installed, and the probe is never run on the desktop" >"$run/probe.why"
     return 1
   fi
-  # Xvfb picks a free display and writes its number to fd 3.
-  setsid Xvfb -displayfd 3 -screen 0 1920x1080x24 -nolisten tcp 3>"$run/display" >/dev/null 2>&1 &
+  # Xvfb picks a free display and writes its number to fd 3. With a time
+  # limit, as the suites have: a run that is killed outright ends nothing.
+  setsid timeout "$((talk + 300))" Xvfb -displayfd 3 -screen 0 1920x1080x24 -nolisten tcp 3>"$run/display" >/dev/null 2>&1 &
   pid=$!
   groups+=("$pid")
   end=$((SECONDS + 10))

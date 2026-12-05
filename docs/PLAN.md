@@ -325,6 +325,12 @@ The four unknowns that phase 0 set out to answer are resolved. The risks that re
 | Whether a label change alone redraws a mod is untested | Status cards might lag | Test it in phase 2 before phase 3 relies on it |
 | Amy's approval comment has its attribution line first | A check that reads only the first line misses `APPROVED at <sha>` | Read the whole comment, and prefer the formal review |
 
+**The load plan, 5 December 2026 (#231).** Test suites took the CPU from the office, the voices and the listener, so coders and the reviewer now run in a capped CPU class, the voices and the listener's transcriber in another, and the listener cannot be frozen by one transcription. [load-plan.md](load-plan.md) has what is in place, the targets and the measurements, and it replaces what "Transcription beside the render" says above about `nice`: the listener is no longer run under `nice`. Three targets are still missed beside a load, and each is open for a decision:
+
+- the open office's 99th render (53 to 61 ms, target 50 ms);
+- a spoken message sent within 1.5 s (1.7 to 1.8 s);
+- the listener within 1 s of the microphone after long unbroken talk (7 to 16 s behind).
+
 Decisions for you:
 
 - [ ] Board for v1: one shared GitHub Project across the workspace's repos, one per repo, or Linear (works, but undocumented, [#72](https://github.com/nestedmind/larceny/issues/72)).
