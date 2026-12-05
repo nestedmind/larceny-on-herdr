@@ -292,3 +292,51 @@ SH
   [ "$status" -eq 1 ]
   [[ "$output" == *$'Office render (probe, 2 runs): none finished, cut off 2\n'* ]] || { echo "$output"; return 1; }
 }
+
+# The probe never shows on the desktop (#248): it runs on a display of its own.
+fake_app() {
+  fake herdr-app <<'SH'
+printf 'wayland=%s display=%s\n' "${WAYLAND_DISPLAY-unset}" "${DISPLAY-unset}" >>"$D/app.log"
+echo "PROBE render=12 panel=1"
+exit 1
+SH
+}
+
+@test "the probe runs on an X display of its own, never on the desktop's" {
+  scenario_audio
+  fake_app
+  fake Xvfb <<'SH'
+printf '%s\n' "$*" >>"$D/xvfb.log"
+echo 97 >&3
+exec 3>&-
+echo $$ >"$D/xvfb.pid"
+while :; do read -r -t 1 _ <> <(:) || true; done
+SH
+  WAYLAND_DISPLAY=wayland-0 DISPLAY=:0 LOH_WORKSPACE="$WS" run --separate-stderr env PATH="$BIN" "$LOH" loadtest --suites 1 --workers 1 --talk 4
+  [[ "$output" == *"Office render (probe, "*" runs): median 12 ms"* ]] || { echo "$output"; echo "$stderr"; return 1; }
+  [ -s "$D/app.log" ]
+  ! grep -qv '^wayland=unset display=:97$' "$D/app.log" || { cat "$D/app.log"; return 1; }
+  grep -q -- '-displayfd 3' "$D/xvfb.log"
+  # The display ends with the run.
+  ! kill -0 "$(cat "$D/xvfb.pid")" 2>/dev/null
+}
+
+@test "without Xvfb the probe is not run at all, and the report says why" {
+  scenario_audio
+  fake_app
+  WAYLAND_DISPLAY=wayland-0 DISPLAY=:0 LOH_WORKSPACE="$WS" run --separate-stderr env PATH="$BIN" "$LOH" loadtest --suites 1 --workers 1 --talk 4
+  [ ! -e "$D/app.log" ]
+  [[ "$output" == *"Office render (probe): not measured (Xvfb is not installed, and the probe is never run on the desktop)"* ]] || { echo "$output"; return 1; }
+  [[ "$output" == *"office render (probe, not measured)"* ]]
+}
+
+@test "an Xvfb that does not start means no probe, and the report says so" {
+  scenario_audio
+  fake_app
+  fake Xvfb <<'SH'
+exit 1
+SH
+  LOH_WORKSPACE="$WS" run --separate-stderr env PATH="$BIN" "$LOH" loadtest --suites 1 --workers 1 --talk 4
+  [ ! -e "$D/app.log" ]
+  [[ "$output" == *"Office render (probe): not measured (Xvfb did not start, and the probe is never run on the desktop)"* ]] || { echo "$output"; return 1; }
+}
