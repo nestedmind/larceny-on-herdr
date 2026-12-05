@@ -8,7 +8,7 @@
 # wake_setup: a workspace with the wake word's commands, a crew of live agents
 # and recorders for `loh say`, `loh speak` and `loh chime`.
 wake_setup() {
-  voice_setup wake-word.sh wake_word.py crew.sh
+  voice_setup wake-word.sh wake_word.py wake_worker.py crew.sh
   local t p
   for t in python3 sh; do
     p="$(type -P "$t")"
@@ -44,9 +44,29 @@ class Engine:
     def speech_prob(self, frame):
         if os.path.exists(D + "/vad-fails"):
             raise RuntimeError("the detector's inputs changed")
+        if os.path.exists(D + "/slow-vad"):  # a detector that takes its time
+            with open(D + "/slow-vad") as f:
+                time.sleep(float(f.read()))
         return 1.0 if array.array("h", frame)[0] else 0.0
 
     def transcribe(self, pcm, hotwords="", final=False):
+        # A transcription that never ends: the next one, or the next of a
+        # message's whole words. Once: the worker that takes over is not held.
+        # hang-calls: the transcriptions that never end, by their number
+        # ("1 3": the first and the third asked of any worker).
+        if os.path.exists(D + "/hang-calls"):
+            with open(D + "/calls-asked", "a") as f:
+                f.write("x")
+            with open(D + "/hang-calls") as f:
+                if str(os.path.getsize(D + "/calls-asked")) in f.read().split():
+                    time.sleep(60)
+        for name in ("hang", "hang-final" if final else ""):
+            if name and os.path.exists(D + "/" + name):
+                os.remove(D + "/" + name)
+                time.sleep(60)
+        if final and os.path.exists(D + "/slow-final"):  # only a message's whole words are slow
+            with open(D + "/slow-final") as f:
+                time.sleep(float(f.read()))
         if os.path.exists(D + "/slow"):  # a transcriber that takes its time
             with open(D + "/slow") as f:
                 time.sleep(float(f.read()))

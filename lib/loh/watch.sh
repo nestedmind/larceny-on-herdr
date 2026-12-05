@@ -25,7 +25,8 @@
 # message from Matt (terminal, office panel or Discord) has its final message
 # read in that agent's voice with `loh speak`; messages between agents are not
 # read. A start of `loh watch` starts the listener of `loh wake-word` again if
-# it is on and not running, and each turn end settles the thinking mark of a
+# it is on and not running, as does a look every 15 s while it runs (a
+# listener that is stuck is ended first), and each turn end settles the thinking mark of a
 # message said by wake word (read_aloud below), with Read aloud on or off.
 # `loh transcript --turn` says which turns are Matt's. A turn ends at a
 # status event of done or idle (done turning into idle is Matt looking, not a
@@ -396,6 +397,33 @@ if [[ -n "$open_root" && "$(wake_setting "$open_root")" == on ]]; then
     echo "loh: the wake word could not start listening again" >&2
 fi
 
+# A listener that died, or is stuck (wake_running), is started again: looked at
+# every LOH_WATCH_WAKE_EVERY seconds (default 15) for as long as loh watch runs.
+# A listener that cannot stay up (no microphone, no engine) loads the models
+# each time to find out, so the wait doubles after each start, up to
+# LOH_WATCH_WAKE_MAX seconds (default 600), and is the usual one again once a
+# look finds the listener up. (`resume` returns before the listener knows.)
+wake_guard() {
+  # read's timeout is the wait: no process is left behind when this is ended.
+  local never every="${LOH_WATCH_WAKE_EVERY:-15}" wait
+  wait="$every"
+  exec {never}<> <(:)
+  while ! read -r -t "$wait" -u "$never" _; do
+    if [[ "$(wake_state "$open_root")" != down ]]; then
+      wait="$every"
+    else
+      LOH_WORKSPACE="$open_root" "$LOH_ROOT/bin/loh" wake-word resume || true
+      wait="$(jq -n --argjson w "$wait" --argjson m "${LOH_WATCH_WAKE_MAX:-600}" '[$w * 2, $m] | min')"
+    fi
+  done
+}
+guard=""
+if [[ -n "$open_root" ]]; then
+  wake_guard </dev/null >/dev/null 2>&1 3>&- &
+  guard=$!
+  trap 'kill "$guard" 2>/dev/null || true' EXIT
+fi
+
 delay=1
 n=0
 while :; do
@@ -404,6 +432,7 @@ while :; do
     handle "$line"
   done < <(hc_json events --label "crew=$crew" || true)
   if ((restarts >= 0 && n >= restarts)); then
+    [[ -z "$guard" ]] || kill "$guard" 2>/dev/null || true
     wait # for lookups still running
     exit 0
   fi

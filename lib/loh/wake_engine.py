@@ -2,7 +2,11 @@
 whisper-ctranslate2 (faster-whisper), and Whisper: base.en for the quick looks
 for a name or a stop, small.en for a message's words. On the CPU, with no
 network. wake_word.py says what an engine has to do. It runs on the Python that
-whisper-ctranslate2 is installed in; wake-word.sh finds it."""
+whisper-ctranslate2 is installed in; wake-word.sh finds it.
+
+The listener makes one for the detector alone and its worker (wake_worker.py)
+one for Whisper, so the models are loaded only by `load`, which the worker
+calls: the listener's copy never holds them."""
 
 import numpy as np
 from faster_whisper import WhisperModel
@@ -45,21 +49,32 @@ def model(name):
     return Fitted(name, device="cpu", compute_type="int8", cpu_threads=4, local_files_only=True)
 
 
+# A message's words are tried again, less strictly, when the first try reads as
+# noise or repeats itself. faster-whisper would try six times; each try can take
+# as long as the first, and the listener gives a message's words a deadline.
+FINAL_TEMPERATURES = (0.0, 0.4)
+
+
 class Engine:
     def __init__(self):
-        # Loaded once and kept. small.en is the model of `loh listen`.
-        self.model = model("small.en")
-        try:
-            self.quick = model("base.en")
-        except Exception as e:  # not downloaded: slower, and it still listens
-            print("base.en did not load, so small.en does the quick checks too: " + repr(e), flush=True)
-            self.quick = self.model
+        self.model = self.quick = None
         # faster-whisper's own wrapper takes a whole recording at once, so its
         # session (one thread) is run here frame by frame, keeping the state.
         self.vad = get_vad_model().session
         self.h = np.zeros((1, 1, 128), dtype="float32")
         self.c = np.zeros((1, 1, 128), dtype="float32")
         self.context = np.zeros(CONTEXT, dtype="float32")
+
+    def load(self):
+        """Load Whisper, once. small.en is the model of `loh listen`."""
+        if self.model is not None:
+            return
+        self.model = model("small.en")
+        try:
+            self.quick = model("base.en")
+        except Exception as e:  # not downloaded: slower, and it still listens
+            print("base.en did not load, so small.en does the quick checks too: " + repr(e), flush=True)
+            self.quick = self.model
 
     @staticmethod
     def samples(pcm):
@@ -77,6 +92,7 @@ class Engine:
         # names as hints, as a name). A whole message gets the better model, the
         # wider search and, when unsure, more tries; a quick look gets one try,
         # as more can take several times as long.
+        self.load()
         whisper = self.model if final else self.quick
         # By the audio as it came: the voice filter only ever shortens it.
         whisper.frames = window(len(pcm) / 2 / RATE, final)
@@ -88,6 +104,6 @@ class Engine:
             vad_filter=True,
             without_timestamps=True,
             condition_on_previous_text=False,
-            **({} if final else {"temperature": 0.0}),
+            temperature=FINAL_TEMPERATURES if final else 0.0,
         )
         return " ".join(s.text.strip() for s in segments)

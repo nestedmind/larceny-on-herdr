@@ -913,3 +913,36 @@ office_is_open() {
   from_outside "$BATS_TEST_TMPDIR/elsewhere" w
   refused "$BATS_TEST_TMPDIR/elsewhere"
 }
+
+# A listener that died or is stuck is started again while loh watch runs (#235).
+@test "while it runs, watch starts the wake word's listener again when it is on and down" {
+  echo on >"$LOH_WORKSPACE/.loh/wake-word"
+  printf 'printf "%%s\\n" "$*" >>"$D/wake.log"\n' >"$PLUGIN_TREE/lib/loh/wake-word.sh"
+  # hc events that lasts a second.
+  sed -i 's|^  events)$|  events)\n    read -r -t 1 _ <> <(:)|' "$BIN/hc"
+  LOH_WATCH_WAKE_EVERY=0.2 LOH_WATCH_RESTARTS=0 run_watch
+  [ "$status" -eq 0 ]
+  # Once as it starts, and again by the guard.
+  [ "$(grep -cx resume "$D/wake.log")" -ge 3 ]
+}
+
+@test "watch leaves a wake word that is off alone" {
+  printf 'printf "%%s\\n" "$*" >>"$D/wake.log"\n' >"$PLUGIN_TREE/lib/loh/wake-word.sh"
+  sed -i 's|^  events)$|  events)\n    read -r -t 1 _ <> <(:)|' "$BIN/hc"
+  LOH_WATCH_WAKE_EVERY=0.2 LOH_WATCH_RESTARTS=0 run_watch
+  [ "$status" -eq 0 ]
+  [ ! -e "$D/wake.log" ]
+}
+
+@test "watch waits twice as long after each start of a listener that is down again at the next look" {
+  echo on >"$LOH_WORKSPACE/.loh/wake-word"
+  # resume returns 0 before the listener knows whether it can listen.
+  printf 'printf "%%s\\n" "$*" >>"$D/wake.log"\n' >"$PLUGIN_TREE/lib/loh/wake-word.sh"
+  sed -i 's|^  events)$|  events)\n    read -r -t 2 _ <> <(:)|' "$BIN/hc"
+  LOH_WATCH_WAKE_EVERY=0.1 LOH_WATCH_RESTARTS=0 run_watch
+  [ "$status" -eq 0 ]
+  # As it starts, then after 0.1, 0.2, 0.4 and 0.8 s; at 0.1 s each it would be about 20.
+  local n
+  n="$(grep -cx resume "$D/wake.log")"
+  ((n >= 4 && n <= 6)) || { echo "$n"; return 1; }
+}
