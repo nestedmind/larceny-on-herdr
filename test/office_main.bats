@@ -65,7 +65,7 @@ export const window = () => ({ fullscreen: false });
 export const focused = () => globalThis.FOCUS || null;
 EOF
   echo '{"type":"module"}' > "$d/package.json"
-  for f in crew draw panel chat photos reactions voice voicespop main; do sed -E 's#from "\./([a-z]+)\.js"#from "./\1.mjs"#' "$(mod_dir)/$f.js" > "$d/$f.mjs"; done
+  for f in crew draw panel chat photos reactions voice voicespop programs main; do sed -E 's#from "\./([a-z]+)\.js"#from "./\1.mjs"#' "$(mod_dir)/$f.js" > "$d/$f.mjs"; done
   cat > "$d/run.mjs" <<EOF
 const { default: Office } = await import("./main.mjs");
 const timers = [];
@@ -87,7 +87,10 @@ const strictCx = () => {
   return s;
 };
 const fresh = () => { office = new Office({}, cx); office.init({}, cx); office.size = { width: 1990, height: 1000 }; office.measured = true; timers.length = 0; return office; };
-const render = () => { const s = strictCx(); try { return office.render(s.cx); } finally { s.alive = false; } };
+// The programs a render asked for start from a task of their own (programs.js), which herdr runs as soon as the
+// render is over: render() runs it too, and renderOnly() leaves it waiting.
+const renderOnly = () => { const s = strictCx(); try { return office.render(s.cx); } finally { s.alive = false; } };
+const render = () => { try { return renderOnly(); } finally { for (const t of timers.filter((x) => x.fn.name === "startWaiting")) { timers.splice(timers.indexOf(t), 1); t.fn(cx); } } };
 // A clock a test moves by hand: the hold before a walk and the time a walk has run are read from Date.now.
 let clock = 1e12;
 Date.now = () => clock;
@@ -2972,5 +2975,127 @@ const bar = new Office({}, cx); bar.init({}, cx);
 bar.render(cx);
 console.log(bar.renders === undefined);'
   [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+  [ "$output" = "true" ]
+}
+
+# herdr starts a program with a fork of the whole app, and the script engine stalls while it runs: a render that starts
+# one loses most of its 50 ms. So no program is started during a render.
+@test "a render starts no program: its loh calls start from a timer once it has returned" {
+  run office_js '
+let rendering = false;
+const started = [];
+globalThis.EXEC_HOOK = (c, a) => { started.push([a[0], rendering]); return new Promise(() => {}); };
+fresh();
+globalThis.TERMS = globalThis.TERMS.map((t) => ({ ...t, cwd: "/work", labels: { ...t.labels, pr: t.name === "sheba" ? "7" : "" } }));
+office.panel.select(office.crewNow.find((a) => a.name === "scofield") || { address: "tscofield", name: "scofield", rawName: "scofield", cwd: "/work", status: "working" }, cx);
+const before = started.length;
+rendering = true; renderOnly(); rendering = false;
+const during = started.length - before;
+for (const t of timers.splice(0)) if (t.ms <= 1) t.fn(cx);
+const names = new Set(started.map((s) => s[0]));
+console.log(during, started.some((s) => s[1]), ["office-ping", "status", "transcript"].every((n) => names.has(n)));'
+  [ "$status" -eq 0 ]
+  [ "$output" = "0 false true" ]
+}
+
+@test "a program a cut-off render asked for is still started" {
+  run office_js '
+const started = [];
+globalThis.EXEC_HOOK = (c, a) => { started.push(a[0]); return new Promise(() => {}); };
+fresh();
+globalThis.TERMS = globalThis.TERMS.map((t) => ({ ...t, cwd: "/work" }));
+office.panel.render = () => { throw new Error("interrupted"); };
+office.panel.select({ address: "tscofield", name: "scofield", rawName: "scofield", cwd: "/work", status: "working" }, cx);
+const before = started.length;
+try { renderOnly(); } catch (e) { console.log(e.message); }
+const during = started.length - before;
+for (const t of timers.splice(0)) if (t.ms <= 1) t.fn(cx);
+console.log(during, started.includes("office-ping"));'
+  [ "$status" -eq 0 ]
+  [ "${lines[0]}" = "interrupted" ]
+  [ "${lines[1]}" = "0 true" ]
+}
+
+@test "the chat log's own renders are in the office's counts, beside the office's" {
+  run office_js '
+fresh();
+office.panel.select({ address: "tscofield", name: "scofield", rawName: "scofield", cwd: "/work", status: "working", role: "coordinator" }, cx);
+const n = office.renders.n;
+render();
+const office1 = office.renders.n - n;
+office.panel.logView.inst.render(cx);
+console.log(office1, office.renders.n - n);'
+  [ "$status" -eq 0 ]
+  [ "$output" = "1 2" ]
+}
+
+# herdr shares a mod's module state between its copies, and cancels a closed copy's timers: what one copy waits to start
+# must hang on that copy alone.
+TWO_COPIES='
+const started = [];
+globalThis.EXEC_HOOK = (c, a) => { started.push(a.join(" ")); return a[0] === "lock" || a[0] === "unlock" ? Promise.resolve({ code: 0 }) : new Promise(() => {}); };
+globalThis.TERMS = globalThis.TERMS.map((t) => ({ ...t, cwd: "/work" }));
+const copy = () => { fresh(); return office; };
+const draw = (o) => { office = o; renderOnly(); };
+// The tasks that start what a render asked for: run them, or lose them as herdr does with those of a closed copy.
+const starts = () => timers.filter((t) => t.fn.name === "startWaiting");
+const lose = () => { for (const t of starts()) timers.splice(timers.indexOf(t), 1); };
+const run1 = () => { for (const t of starts()) { timers.splice(timers.indexOf(t), 1); t.fn(cx); } };
+const pings = () => started.filter((s) => s.startsWith("office-ping")).length;
+'
+
+@test "a copy whose starting task is lost with it takes no other copy's programs along" {
+  run office_js "$TWO_COPIES"'
+const a = copy(), b = copy();
+timers.length = 0; started.length = 0;
+draw(a); lose();
+draw(b); run1();
+const first = pings();
+b.pingAt = 0; draw(b); run1();
+console.log(first, pings());'
+  [ "$status" -eq 0 ]
+  [ "$output" = "1 2" ]
+}
+
+@test "an office that closes before its starting task runs still starts what its render asked for" {
+  run office_js "$TWO_COPIES"'
+const a = copy();
+timers.length = 0; started.length = 0;
+draw(a);
+a.close(cx); lose();
+console.log(pings());'
+  [ "$status" -eq 0 ]
+  [ "$output" = "1" ]
+}
+
+@test "after a render herdr cut off, closing the office starts its cleanup at once" {
+  run office_js "$TWO_COPIES"'
+const a = copy();
+a.panel.select({ address: "tscofield", name: "scofield", rawName: "scofield", cwd: "/work", status: "working", role: "coordinator" }, cx);
+a.panel.mic = { phase: "listening", agent: { address: "tscofield", name: "scofield", rawName: "scofield", cwd: "/work" } };
+a.panel.render = () => { throw new Error("interrupted"); };
+try { draw(a); } catch (_) { /* as herdr cuts it off */ }
+started.length = 0;
+a.close(cx);
+console.log(started.some((s) => s.startsWith("listen stop")));'
+  [ "$status" -eq 0 ]
+  [ "$output" = "true" ]
+}
+
+@test "a full-terminal bar closed after another copy's cut-off render unlocks at once" {
+  run office_js "$TWO_COPIES"'
+const a = copy();
+a.panel.select({ address: "tscofield", name: "scofield", rawName: "scofield", cwd: "/work", status: "working", role: "coordinator" }, cx);
+a.panel.render = () => { throw new Error("interrupted"); };
+globalThis.PROPS = { terminalBar: true, termId: "term-x:1", agent: { address: "tsheba", name: "sheba", rawName: "sheba", cwd: "/work" } };
+const bar = new Office({}, cx); bar.init({}, cx);
+globalThis.PROPS = { crew: "sandbox" };
+try { draw(a); } catch (_) { /* as herdr cuts it off */ }
+started.length = 0;
+globalThis.PROPS = { terminalBar: true, termId: "term-x:1", agent: { address: "tsheba", name: "sheba", rawName: "sheba", cwd: "/work" } };
+bar.close(cx);
+for (let i = 0; i < 10; i++) await new Promise((r) => setImmediate(r));
+console.log(started.some((s) => s.startsWith("unlock")));'
+  [ "$status" -eq 0 ]
   [ "$output" = "true" ]
 }
