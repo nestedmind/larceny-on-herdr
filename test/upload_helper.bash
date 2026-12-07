@@ -45,3 +45,16 @@ thumbs_of() {
   local root="${1%/.loh/uploads/*}" rest="${1#*/.loh/uploads/}"
   printf '%s/crew-office-uploads/%s/%s\n' "$HERDR_APP_HOME" "$(printf '%s' "$root" | LC_ALL=C tr -cs 'A-Za-z0-9' '-')" "$rest"
 }
+
+# mk <path> [more]: a file that starts as its extension says it should, then <more>.
+mk() {
+  case "$(printf '%s' "${1##*.}" | tr '[:upper:]' '[:lower:]')" in
+    png) printf '\x89PNG\r\n\x1a\n' ;;
+    jpg | jpeg) printf '\xff\xd8\xff\xe0' ;;
+    gif) printf 'GIF89a' ;;
+    webp) printf 'RIFF\x00\x00\x00\x00WEBP' ;;
+    mp4 | mov) printf '\x00\x00\x00\x18ftypisom' ;;
+    webm) printf '\x1a\x45\xdf\xa3' ;;
+  esac >"$1"
+  printf '%s' "${2:-}" >>"$1"
+}

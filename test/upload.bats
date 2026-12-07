@@ -11,18 +11,18 @@ setup() {
 # --- add: the copy -----------------------------------------------------------
 
 @test "upload add copies a photo under .loh/uploads/<date>/HHMMSS-<name> and says what it made" {
-  printf 'JPEG' >"$SRC/kitchen.jpg"
+  mk "$SRC/kitchen.jpg" JPEG
   add "$SRC/kitchen.jpg"
   [ "$status" -eq 0 ]
   path="$(jq -r .path <<<"$output")"
   [[ "$path" =~ ^"$WS"/\.loh/uploads/"$TODAY"/[0-9]{6}-kitchen\.jpg$ ]]
-  [ "$(cat "$path")" = JPEG ]
+  cmp "$path" "$SRC/kitchen.jpg"
   [ -f "$SRC/kitchen.jpg" ]
   [ "$(jq -c '[.name,.kind,.secs,.frames,.ffmpeg]' <<<"$output")" = '["kitchen.jpg","photo",null,[],true]' ]
 }
 
 @test "upload add makes the tile, square and fitted copies under herdr-app's folder" {
-  printf 'JPEG' >"$SRC/kitchen.jpg"
+  mk "$SRC/kitchen.jpg"
   add "$SRC/kitchen.jpg"
   path="$(jq -r .path <<<"$output")"
   base="$(thumbs_of "$path")"
@@ -37,7 +37,7 @@ setup() {
 
 @test "upload add takes png, jpg, jpeg, webp, gif, mp4, mov and webm in any case" {
   for f in a.png b.JPG c.jpeg d.webp e.gif f.mp4 g.MOV h.webm; do
-    printf x >"$SRC/$f"
+    mk "$SRC/$f"
     add "$SRC/$f"
     [ "$status" -eq 0 ]
   done
@@ -52,6 +52,7 @@ setup() {
 }
 
 @test "upload add takes a photo of 20 MB and refuses one byte more" {
+  mk "$SRC/ok.jpg"
   truncate -s 20000000 "$SRC/ok.jpg"
   add "$SRC/ok.jpg"
   [ "$status" -eq 0 ]
@@ -70,7 +71,7 @@ setup() {
 }
 
 @test "upload add says why a file could not be saved, and leaves nothing behind" {
-  printf x >"$SRC/kitchen.jpg"
+  mk "$SRC/kitchen.jpg"
   : >"$WS/.loh/uploads" # a file where the folder must be
   add "$SRC/kitchen.jpg"
   [ "$status" -eq 3 ]
@@ -85,7 +86,7 @@ setup() {
 
 @test "upload add keeps spaces, newlines and tool patterns out of the saved name" {
   f="$SRC/$(printf 'my photo\n100%% [1]*.jpg')"
-  printf x >"$f"
+  mk "$f"
   add "$f"
   [ "$status" -eq 0 ]
   path="$(jq -r .path <<<"$output")"
@@ -94,8 +95,8 @@ setup() {
 }
 
 @test "upload add gives two files of one name two copies, and two videos of one stem their own frames" {
-  printf one >"$SRC/a.mp4"
-  printf two >"$SRC/a.mov"
+  mk "$SRC/a.mp4" one
+  mk "$SRC/a.mov" two
   add "$SRC/a.mp4"
   first="$(jq -r .path <<<"$output")" f1="$(jq -r '.frames[0]' <<<"$output")"
   add "$SRC/a.mov"
@@ -105,14 +106,14 @@ setup() {
   [ "$first" != "$second" ]
   [ "$first" != "$third" ]
   [ "$f1" != "$g1" ]
-  [ "$(cat "$first")" = one ]
-  [ "$(cat "$second")" = two ]
+  [ "$(tail -c 3 "$first")" = one ]
+  [ "$(tail -c 3 "$second")" = two ]
 }
 
 # --- add: videos -------------------------------------------------------------
 
 @test "upload add makes 4 frames evenly through a video, the first at its start" {
-  printf x >"$SRC/walkthrough.mp4"
+  mk "$SRC/walkthrough.mp4"
   FAKE_DURATION=42.7 add "$SRC/walkthrough.mp4"
   [ "$status" -eq 0 ]
   path="$(jq -r .path <<<"$output")"
@@ -128,7 +129,7 @@ setup() {
 
 @test "upload add without ffmpeg saves the video with no frames and no length" {
   export LOH_FFMPEG=no-such-ffmpeg
-  printf x >"$SRC/walkthrough.mp4"
+  mk "$SRC/walkthrough.mp4"
   add "$SRC/walkthrough.mp4"
   [ "$status" -eq 0 ]
   path="$(jq -r .path <<<"$output")"
@@ -139,14 +140,14 @@ setup() {
 
 @test "upload add without ffmpeg still makes a photo's pictures" {
   export LOH_FFMPEG=no-such-ffmpeg
-  printf x >"$SRC/kitchen.jpg"
+  mk "$SRC/kitchen.jpg"
   add "$SRC/kitchen.jpg"
   [ -f "$(thumbs_of "$(jq -r .path <<<"$output")").tile.png" ]
 }
 
 @test "upload add makes a photo's pictures with ffmpeg when magick is missing" {
   export LOH_MAGICK=no-such-magick
-  printf x >"$SRC/kitchen.jpg"
+  mk "$SRC/kitchen.jpg"
   add "$SRC/kitchen.jpg"
   base="$(thumbs_of "$(jq -r .path <<<"$output")")"
   [ -f "$base.tile.png" ]
@@ -156,16 +157,16 @@ setup() {
 
 @test "upload add with neither tool hands the office the photo itself" {
   export LOH_MAGICK=no-such-magick LOH_FFMPEG=no-such-ffmpeg
-  printf 'JPEG' >"$SRC/kitchen.jpg"
+  mk "$SRC/kitchen.jpg"
   add "$SRC/kitchen.jpg"
   [ "$status" -eq 0 ]
   base="$(thumbs_of "$(jq -r .path <<<"$output")")"
-  [ "$(cat "$base.full.jpg")" = JPEG ]
+  cmp "$base.full.jpg" "$SRC/kitchen.jpg"
   [ ! -e "$base.tile.png" ]
 }
 
 @test "upload add keeps a video whose frames cannot be made" {
-  printf x >"$SRC/broken.mp4"
+  mk "$SRC/broken.mp4"
   FAKE_FFMPEG_EXIT=1 add "$SRC/broken.mp4"
   [ "$status" -eq 0 ]
   [ "$(jq -c '[.frames,.ffmpeg]' <<<"$output")" = '[[],true]' ]
@@ -175,7 +176,7 @@ setup() {
 # --- info, rm ----------------------------------------------------------------
 
 @test "upload info describes an upload again without copying it" {
-  printf x >"$SRC/walkthrough.mp4"
+  mk "$SRC/walkthrough.mp4"
   FAKE_DURATION=42 add "$SRC/walkthrough.mp4"
   added="$output"
   FAKE_DURATION=42 run --separate-stderr "$LOH" upload info "$(jq -r .path <<<"$added")"
@@ -185,8 +186,8 @@ setup() {
 }
 
 @test "upload rm deletes the copy, its frames and its pictures" {
-  printf x >"$SRC/walkthrough.mp4"
-  printf x >"$SRC/keep.jpg"
+  mk "$SRC/walkthrough.mp4"
+  mk "$SRC/keep.jpg"
   add "$SRC/keep.jpg"
   keep="$(jq -r .path <<<"$output")"
   add "$SRC/walkthrough.mp4"
@@ -200,7 +201,7 @@ setup() {
 }
 
 @test "upload rm and info refuse anything that is not an upload of this workspace" {
-  printf x >"$SRC/mine.jpg"
+  mk "$SRC/mine.jpg"
   mkdir -p "$WS/.loh/uploads/$TODAY"
   ln -s "$SRC/mine.jpg" "$WS/.loh/uploads/$TODAY/link.jpg"
   printf x >"$WS/.loh/workspace.jpg"
@@ -244,7 +245,7 @@ old_gone() {
 
 @test "upload add deletes the day folders older than 30 days, pictures included" {
   old_uploads
-  printf x >"$SRC/kitchen.jpg"
+  mk "$SRC/kitchen.jpg"
   add "$SRC/kitchen.jpg"
   [ "$status" -eq 0 ]
   old_gone
@@ -283,7 +284,7 @@ old_gone() {
 }
 
 @test "upload add stopped part way leaves no half copy behind" {
-  printf x >"$SRC/kitchen.jpg"
+  mk "$SRC/kitchen.jpg"
   # A copy that is told to stop while it runs, as a caller that gives up would tell it.
   cat >"$BATS_TEST_TMPDIR/tools/cp" <<'SH'
 #!/usr/bin/env bash
@@ -298,4 +299,54 @@ SH
   [ "$status" -ne 0 ]
   [ -z "$(find "$WS/.loh/uploads" -type f)" ]
   [ ! -s "$TOOLS_LOG" ]
+}
+
+@test "upload add refuses a file whose content is not what its name says, and copies nothing" {
+  printf '<svg xmlns="http://www.w3.org/2000/svg"/>' >"$SRC/doc.png"
+  printf '#EXTM3U\n' >"$SRC/list.mp4"
+  mk "$SRC/still.mp4"
+  mv "$SRC/still.mp4" "$SRC/clip.jpg" # a video named as a photo
+  for f in doc.png list.mp4 clip.jpg; do
+    add "$SRC/$f"
+    [ "$status" -eq 3 ]
+    [ "$stderr" = "loh: $f isn't a photo or video, so it wasn't attached." ]
+  done
+  [ -z "$(find "$WS/.loh/uploads" -type f 2>/dev/null)" ]
+}
+
+@test "upload add takes a photo whose name says another kind of photo" {
+  mk "$SRC/shot.jpg"
+  mv "$SRC/shot.jpg" "$SRC/shot.png"
+  add "$SRC/shot.png"
+  [ "$status" -eq 0 ]
+}
+
+@test "upload add cuts a long name by bytes, so that its pictures still have room" {
+  face=$'\xf0\x9f\x98\x80' long=""
+  for _ in $(seq 60); do long+="$face"; done
+  mk "$SRC/$long.jpg"
+  add "$SRC/$long.jpg"
+  [ "$status" -eq 0 ]
+  path="$(jq -r .path <<<"$output")"
+  [ "$(printf '%s' "${path##*/}" | wc -c)" -le 80 ]
+  printf '%s' "${path##*/}" | iconv -f UTF-8 -t UTF-8 >/dev/null # no half a character
+  [ -f "$(thumbs_of "$path").tile.png" ]
+}
+
+@test "upload add keeps a photo whose pictures cannot be made or cleared away" {
+  mk "$SRC/kitchen.jpg"
+  printf '#!/usr/bin/env bash\nexit 1\n' >"$BATS_TEST_TMPDIR/tools/magick"
+  printf '#!/usr/bin/env bash\n[[ "$*" != *.tile.png* ]] || exit 1\nexec /bin/rm "$@"\n' >"$BATS_TEST_TMPDIR/tools/rm"
+  chmod +x "$BATS_TEST_TMPDIR/tools/rm"
+  add "$SRC/kitchen.jpg"
+  [ "$status" -eq 0 ]
+  [ -f "$(jq -r .path <<<"$output")" ]
+}
+
+@test "upload add keeps the line and paragraph separators out of the saved name" {
+  f="$SRC/a"$'\xe2\x80\xa8'"b"$'\xe2\x80\xa9'"c.jpg"
+  mk "$f"
+  add "$f"
+  [ "$status" -eq 0 ]
+  [[ "$(jq -r .path <<<"$output")" == *-a-b-c.jpg ]]
 }

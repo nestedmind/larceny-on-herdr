@@ -29,9 +29,9 @@ uploads() { find "$WS/.loh/uploads" -type f 2>/dev/null | wc -l; }
 up() { find "$WS/.loh/uploads" -type f -name "*-$1"; }
 
 @test "tell --attach copies the files and lists them under the text, as the agent reads them" {
-  printf x >"$SRC/kitchen.jpg"
-  printf x >"$SRC/hall.PNG"
-  printf x >"$SRC/walkthrough.mp4"
+  mk "$SRC/kitchen.jpg"
+  mk "$SRC/hall.PNG"
+  mk "$SRC/walkthrough.mp4"
   FAKE_DURATION=42.3 run --separate-stderr "$LOH" tell sara "Here are the kitchen and the hall, and a walk-through." \
     --attach "$SRC/kitchen.jpg" "$SRC/hall.PNG" "$SRC/walkthrough.mp4"
   [ "$status" -eq 0 ]
@@ -47,7 +47,7 @@ $v (video, 0:42)
 }
 
 @test "tell --attach with an empty text sends the list alone" {
-  printf x >"$SRC/kitchen.jpg"
+  mk "$SRC/kitchen.jpg"
   run "$LOH" tell sara "" --attach "$SRC/kitchen.jpg"
   [ "$status" -eq 0 ]
   [ "$(cat "$SENT")" = "Attached (1):
@@ -55,14 +55,14 @@ $(up kitchen.jpg) (photo)" ]
 }
 
 @test "tell --attach writes a length over a minute as m:ss" {
-  printf x >"$SRC/long.mov"
+  mk "$SRC/long.mov"
   FAKE_DURATION=725.9 run "$LOH" tell sara look --attach "$SRC/long.mov"
   grep -qF "$(up long.mov) (video, 12:05)" "$SENT"
 }
 
 @test "tell --attach without ffmpeg sends a video's path alone" {
   export LOH_FFMPEG=no-such-ffmpeg
-  printf x >"$SRC/walkthrough.mp4"
+  mk "$SRC/walkthrough.mp4"
   run "$LOH" tell sara look --attach "$SRC/walkthrough.mp4"
   [ "$status" -eq 0 ]
   [ "$(cat "$SENT")" = "look
@@ -72,7 +72,7 @@ $(up walkthrough.mp4)" ]
 }
 
 @test "tell --attach sends an upload that is already there without copying it again" {
-  printf x >"$SRC/walkthrough.mp4"
+  mk "$SRC/walkthrough.mp4"
   copy="$(FAKE_DURATION=8 "$LOH" upload add "$SRC/walkthrough.mp4" | jq -r .path)"
   n="$(uploads)"
   FAKE_DURATION=8 run "$LOH" tell sara look --attach "$copy"
@@ -83,7 +83,7 @@ $(up walkthrough.mp4)" ]
 }
 
 @test "tell --attach takes a path relative to the folder it runs in" {
-  printf x >"$SRC/kitchen.jpg"
+  mk "$SRC/kitchen.jpg"
   cd "$SRC"
   LOH_WORKSPACE="$WS" run "$LOH" tell sara look --attach kitchen.jpg
   [ "$status" -eq 0 ]
@@ -91,7 +91,7 @@ $(up walkthrough.mp4)" ]
 }
 
 @test "tell --attach sends nothing when one file cannot be attached, and says which" {
-  printf x >"$SRC/kitchen.jpg"
+  mk "$SRC/kitchen.jpg"
   printf x >"$SRC/floorplan.pdf"
   run --separate-stderr "$LOH" tell sara look --attach "$SRC/kitchen.jpg" "$SRC/floorplan.pdf"
   [ "$status" -eq 1 ]
@@ -102,7 +102,7 @@ $(up walkthrough.mp4)" ]
 @test "tell --attach takes 10 files and refuses 11, before copying any" {
   files=()
   for i in $(seq 11); do
-    printf x >"$SRC/p$i.jpg"
+    mk "$SRC/p$i.jpg"
     files+=("$SRC/p$i.jpg")
   done
   run --separate-stderr "$LOH" tell sara look --attach "${files[@]}"
@@ -117,7 +117,7 @@ $(up walkthrough.mp4)" ]
 
 @test "tell --attach to a blocked agent copies nothing" {
   export HC_STATE=blocked
-  printf x >"$SRC/kitchen.jpg"
+  mk "$SRC/kitchen.jpg"
   run --separate-stderr "$LOH" tell sara look --attach "$SRC/kitchen.jpg"
   [ "$status" -eq 9 ]
   [ ! -e "$SENT" ]
@@ -131,15 +131,15 @@ $(up walkthrough.mp4)" ]
 }
 
 @test "tell joins the words before --attach into the text" {
-  printf x >"$SRC/kitchen.jpg"
+  mk "$SRC/kitchen.jpg"
   run "$LOH" tell sara the new kitchen --attach "$SRC/kitchen.jpg"
   [ "$(head -n 1 "$SENT")" = "the new kitchen" ]
 }
 
 @test "the panel writes the pending message exactly as loh tell sends it" {
   command -v node >/dev/null || skip "node not installed"
-  printf x >"$SRC/kitchen.jpg"
-  printf x >"$SRC/walkthrough.mp4"
+  mk "$SRC/kitchen.jpg"
+  mk "$SRC/walkthrough.mp4"
   a="$(FAKE_DURATION=42 "$LOH" upload add "$SRC/kitchen.jpg")"
   b="$(FAKE_DURATION=42 "$LOH" upload add "$SRC/walkthrough.mp4")"
   FAKE_DURATION=42 "$LOH" tell sara "$(printf 'two lines\nof text')" --attach "$(jq -r .path <<<"$a")" "$(jq -r .path <<<"$b")"

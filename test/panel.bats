@@ -456,6 +456,14 @@ console.log(r.shown.length, r.pending.length);'
   [ "${lines[1]}" = "2 1" ]
 }
 
+@test "panel: an Attached path that climbs out of its own root is not read as a file" {
+  run chat_js '
+const r = chat.parseAttached("look\n\nAttached (1):\n/a/../b/.loh/uploads/2026-12-07/x.jpg (photo)");
+console.log(r.files.length);'
+  [ "$status" -eq 0 ]
+  [ "$output" = "0" ]
+}
+
 @test "panel: the office's pictures of an upload are where loh puts them" {
   run chat_js '
 const p = chat.picturesOf("/home/m/.config/herdr-app", "/home/m/my ws/é_x/.loh/uploads/2026-12-07/153012-a.jpg");

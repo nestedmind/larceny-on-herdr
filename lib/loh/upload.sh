@@ -22,7 +22,7 @@
 # and no length.
 #
 # Photos (png, jpg, webp, gif) may be up to 20 MB, videos (mp4, mov, webm) up to
-# 500 MB. A file add will not take is exit 3 and one "loh: ..." line the panel
+# 500 MB, going by the name and by the file's first bytes. A file add will not take is exit 3 and one "loh: ..." line the panel
 # shows as it is; nothing is copied.
 set -euo pipefail
 # shellcheck source=common.sh
@@ -62,6 +62,21 @@ kind_of() {
   case "$(printf '%s' "${1##*.}" | tr '[:upper:]' '[:lower:]')" in
     png | jpg | jpeg | webp | gif) echo photo ;;
     mp4 | mov | webm) echo video ;;
+  esac
+}
+
+# content_is <file> <kind>: does it start like one of that kind's types? magick
+# and ffmpeg go by the content, so the name alone would let anything reach them
+# (an SVG called .png, a playlist called .mp4).
+content_is() {
+  local start
+  start="$(head -c 12 -- "$1" | od -An -tx1 | tr -d ' \n')"
+  case "$2:$start" in
+    photo:89504e470d0a1a0a* | photo:ffd8ff* | photo:474946383[79]61* | photo:52494646????????57454250*) ;;
+    # mp4 and mov are boxes, named after their 4-byte length; webm is EBML.
+    video:????????66747970* | video:????????6d6f6f76* | video:????????6d646174* | video:????????77696465*) ;;
+    video:????????66726565* | video:????????736b6970* | video:????????706e6f74* | video:1a45dfa3*) ;;
+    *) return 1 ;;
   esac
 }
 
@@ -123,7 +138,7 @@ make_pictures() {
   if picture "$from" "$base.tile.png" 112 && picture "$from" "$base.sq.png" 184 && picture "$from" "$base.fit.png" 0; then
     return 0
   fi
-  rm -f -- "$base.tile.png" "$base.sq.png" "$base.fit.png"
+  rm -f -- "$base.tile.png" "$base.sq.png" "$base.fit.png" 2>/dev/null || true
   [[ "$2" != photo ]] || cp -- "$from" "$base.full.${1##*.}" 2>/dev/null || true
 }
 
@@ -156,6 +171,8 @@ add() {
   max=$PHOTO_MAX word="photo"
   [[ "$kind" == photo ]] || { max=$VIDEO_MAX word="video"; }
   ((size <= max)) || refuse "$name is $(size_text "$size"). A $word can be up to $(size_text "$max"), so it wasn't attached."
+  err="$( (head -c 1 -- "$src" >/dev/null) 2>&1)" || unsaved "${err##*: }"
+  content_is "$src" "$kind" || refuse "$name isn't a photo or video, so it wasn't attached."
 
   clean_uploads "$root"
   day="$(date +%F)" stamp="$(date +%H%M%S)"
@@ -165,8 +182,13 @@ add() {
   # ffmpeg or magick would read as a pattern.
   # shellcheck disable=SC1003
   safe="$(printf '%s' "${src##*/}" | LC_ALL=C tr '\000-\040\177%[]*?"\047\\' '-')"
+  # U+2028 and U+2029 end a line to the office's reading of the message.
+  safe="${safe//$'\xe2\x80\xa8'/-}"
+  safe="${safe//$'\xe2\x80\xa9'/-}"
   ext="${safe##*.}" stem="${safe%.*}"
-  stem="${stem:0:60}"
+  # By bytes: a file name holds 255, and the pictures add to this one. iconv
+  # drops the character the cut leaves half of.
+  stem="$(printf '%s' "$stem" | head -c 60 | iconv -c -f UTF-8 -t UTF-8 2>/dev/null)" || true
   [[ -n "$stem" ]] || stem="file"
   base="$stamp-$stem" n=1
   while :; do
