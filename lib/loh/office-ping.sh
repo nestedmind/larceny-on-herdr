@@ -49,6 +49,8 @@ root="$(workspace_root)" || exit 1
 tmp="$root/.loh/office-open.$$"
 printf '%s\n' "$(date +%s)" >"$tmp"
 mv -f "$tmp" "$root/.loh/office-open"
+# The open office is what runs all day, so it is also what clears old uploads.
+clean_uploads "$root"
 if [[ -n "$shown" ]]; then
   printf '%s %s %s\n' "$shown" "$(date +%s)" "$seen" >"$tmp"
   mv -f "$tmp" "$root/.loh/office-lights-shown"
