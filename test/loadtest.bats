@@ -340,3 +340,17 @@ SH
   [ ! -e "$D/app.log" ]
   [[ "$output" == *"Office render (probe): not measured (Xvfb did not start, and the probe is never run on the desktop)"* ]] || { echo "$output"; return 1; }
 }
+
+@test "loadtest: the probe's herdr has everything the office takes from herdr" {
+  command -v node >/dev/null || skip "node not installed"
+  run node -e '
+const fs = require("fs");
+const [office, fake] = process.argv.slice(1);
+const names = (re, text) => [...text.matchAll(re)].flatMap((m) => m[1].split(",").map((n) => n.trim().split(" ")[0])).filter(Boolean);
+const wanted = new Set(fs.readdirSync(office).filter((f) => f.endsWith(".js")).flatMap((f) => names(/import \{([^}]*)\} from "herdr"/g, fs.readFileSync(`${office}/${f}`, "utf8"))));
+const src = fs.readFileSync(fake, "utf8");
+const has = new Set([...names(/export \{([^}]*)\} from "herdr"/g, src), ...[...src.matchAll(/export (?:async )?function (\w+)/g)].map((m) => m[1])]);
+console.log([...wanted].filter((n) => !has.has(n)).join(" "));' "$REPO_ROOT/office/crew-office" "$REPO_ROOT/lib/loh/loadtest/probe/fake-herdr.js"
+  [ "$status" -eq 0 ]
+  [ "$output" = "" ]
+}

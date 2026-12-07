@@ -18,9 +18,152 @@ export function transcriptCall(agent, loh, last = 40) {
   return { cmd: loh || "loh", args: ["transcript", agent.rawName, "--last", String(last)], options: { cwd: agent.cwd || undefined, timeout: 8000 } };
 }
 
-/** `loh tell <name> <text>`: the text is one argument, so nothing in it is read as an option or a shell word. */
-export function tellCall(agent, loh, text) {
-  return { cmd: loh || "loh", args: ["tell", agent.rawName, text], options: { cwd: agent.cwd || undefined, timeout: TELL_TIMEOUT } };
+/** `loh tell <name> <text> [--attach <upload>...]`: the text is one argument, so nothing in it is read as an option or a shell word. */
+export function tellCall(agent, loh, text, files = []) {
+  const args = ["tell", agent.rawName, text, ...(files.length ? ["--attach", ...files] : [])];
+  return { cmd: loh || "loh", args, options: { cwd: agent.cwd || undefined, timeout: TELL_TIMEOUT } };
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Photos and videos (#250). `loh upload` copies a file when it is attached; `loh tell --attach` lists the copies
+// under the message, and the log reads that list back and draws pictures for it.
+
+export const MAX_FILES = 10;
+const KINDS = { png: "photo", jpg: "photo", jpeg: "photo", webp: "photo", gif: "photo", mp4: "video", mov: "video", webm: "video" };
+export const PASTE_LINE = "A pasted picture can't be read here. Drop the file on the box, or use the paperclip.";
+export const TOO_MANY_LINE = `A message can carry ${MAX_FILES} files. The rest weren't attached.`;
+// Copying a 500 MB video and making its frames.
+export const UPLOAD_TIMEOUT = 300000;
+
+const baseName = (path) => String(path).slice(String(path).lastIndexOf("/") + 1);
+export const extensionOf = (path) => { const b = baseName(path), dot = b.lastIndexOf("."); return dot < 0 ? "" : b.slice(dot + 1).toLowerCase(); };
+
+/** "photo", "video" or null, from the file's extension. */
+export function mediaKind(path) {
+  return Object.hasOwn(KINDS, extensionOf(path)) ? KINDS[extensionOf(path)] : null;
+}
+
+/**
+ * Which of the picked or dropped `paths` go in a tray that holds `count` files: { take, errors }, errors being the
+ * composer's red lines. The size limits are `loh upload`'s to check: a mod cannot ask a file's size.
+ */
+export function admit(paths, count) {
+  const take = [], errors = [];
+  let over = false;
+  for (const p of paths) {
+    if (!mediaKind(p)) errors.push(`${clip(baseName(p), 80)} isn't a photo or video, so it wasn't attached.`);
+    else if (count + take.length >= MAX_FILES) over = true;
+    else take.push(p);
+  }
+  if (over) errors.push(TOO_MANY_LINE);
+  return { take, errors };
+}
+
+/** `loh upload add <file>` or `loh upload rm <upload>`, in the agent's folder. */
+export function uploadCall(sub, agent, loh, path) {
+  return { cmd: loh || "loh", args: ["upload", sub, path], options: { cwd: agent.cwd || undefined, timeout: UPLOAD_TIMEOUT } };
+}
+
+/** What `loh upload add` printed: { path, name, kind, secs, frames, ffmpeg }, or null. */
+export function parseUpload(stdout) {
+  let u;
+  try { u = JSON.parse(stdout); } catch { return null; }
+  if (!u || typeof u.path !== "string" || !u.path.startsWith("/") || (u.kind !== "photo" && u.kind !== "video")) return null;
+  return { ...u, frames: Array.isArray(u.frames) ? u.frames : [], secs: typeof u.secs === "number" ? u.secs : null };
+}
+
+/** The red line for a file `loh upload add` did not take. loh's refusals (exit 3) are written to be shown as they are. */
+export function uploadError(result, path, thrown = "") {
+  const said = String((result && result.stderr) || "").split("\n").map((l) => l.trim()).find(Boolean) || "";
+  const why = said.replace(/^loh:\s*/, "");
+  if (result && result.code === 3 && why) return clip(why, 240);
+  const reason = why || String(thrown) || (result ? `loh exited ${result.code}` : "loh did not run");
+  return `Couldn't save ${clip(baseName(path), 80)} to .loh/uploads: ${clip(reason, 160)}. It wasn't attached.`;
+}
+
+/** The red line for an attached video that has no frames. */
+export function noFramesLine(agentName, item) {
+  return item.ffmpeg === false
+    ? `ffmpeg isn't installed, so ${agentName} gets ${item.name} without frames and can't see it.`
+    : `Couldn't make frames from ${item.name}, so ${agentName} gets it without them and can't see it.`;
+}
+
+// The sizes of the tray's tiles and the log's pictures, and the space between them.
+export const TILE = 56, TILE_GAP = 6;
+export const SQUARE = 92, SQUARE_GAP = 4; // when a message has several; one picture keeps its shape
+
+/** The width of a log row's text in a panel this wide: 12 px either side, then the photo and its gap. */
+export function textColumn(width) {
+  return width - 24 - (width < 320 ? 24 + 8 : 32 + 10);
+}
+
+/** The size one picture is drawn at: its shape, at most 240 by 180 and the text column. A square when the size is not known. */
+export function pictureSize(info, column) {
+  if (!info || !info.w || !info.h) return { w: SQUARE, h: SQUARE };
+  const k = Math.min(1, Math.min(240, column) / info.w, 180 / info.h);
+  return { w: Math.round(info.w * k), h: Math.round(info.h * k) };
+}
+
+/** Seconds as m:ss. */
+export function lengthText(secs) {
+  return `${Math.floor(secs / 60)}:${String(Math.floor(secs % 60)).padStart(2, "0")}`;
+}
+
+/** The message `loh tell --attach` sends for `text` and these uploads, character for character. */
+export function attachedText(text, uploads) {
+  if (!uploads.length) return text;
+  const lines = uploads.map((u) => {
+    if (u.kind === "photo") return `${u.path} (photo)`;
+    if (!u.frames.length) return u.path;
+    return `${u.path} (video${u.secs == null ? "" : `, ${lengthText(u.secs)}`})\n  frames: ${u.frames.join(" ")}`;
+  });
+  const list = [`Attached (${uploads.length}):`, ...lines].join("\n");
+  return /\S/.test(text) ? `${text.trimEnd()}\n\n${list}` : list;
+}
+
+const UPLOAD = /^(\/.*)\/\.loh\/uploads\/(\d{4}-\d{2}-\d{2})\/([^/]+)$/;
+const LISTED = /^(\/.*?)( \(photo\)| \(video(?:, (\d+:\d{2}))?\))?$/;
+
+/** An upload's own name, without the time `loh upload` put in front of it. */
+export function attachmentName(path) {
+  return baseName(path).replace(/^\d{6}-/, "");
+}
+
+/**
+ * A message cut at the list of files at its end: { text, files }, files as { path, name, kind, length }. A message
+ * that does not end in a whole list of uploads, as many as the list says, is { text: as written, files: [] }.
+ */
+export function parseAttached(message) {
+  const whole = { text: String(message), files: [] };
+  const lines = whole.text.replace(/\s+$/, "").split("\n");
+  let at = lines.length - 1, head = null;
+  while (at >= 0 && !(head = /^Attached \((\d+)\):$/.exec(lines[at]))) at--;
+  if (!head) return whole;
+  const files = [];
+  for (let i = at + 1; i < lines.length; i++) {
+    const m = LISTED.exec(lines[i]);
+    const path = m && m[1];
+    const kind = path && UPLOAD.test(path) && !/\/\.\.?\//.test(path) ? mediaKind(path) : null;
+    if (!kind) return whole;
+    const mark = m[2] ? (m[2].startsWith(" (photo") ? "photo" : "video") : "";
+    if (mark !== kind && !(mark === "" && kind === "video")) return whole;
+    files.push({ path, name: attachmentName(path), kind, length: m[3] || "" });
+    if (mark === "video" && /^ {2}frames: \//.test(lines[i + 1] || "")) i++;
+  }
+  if (!files.length || files.length !== Number(head[1])) return whole;
+  return { text: lines.slice(0, at).join("\n").replace(/\s+$/, ""), files };
+}
+
+/**
+ * Where the office's pictures of an upload are, under herdr-app's folder: { dir, base }, `base` taking ".tile.png",
+ * ".sq.png", ".fit.png" or ".full.<ext>". The same place as upload_pictures_dir in lib/loh/common.sh. null for a path
+ * that is not an upload.
+ */
+export function picturesOf(appHome, path) {
+  const m = UPLOAD.exec(path);
+  if (!m) return null;
+  const dir = `${appHome}/crew-office-uploads/${m[1].replace(/[^A-Za-z0-9]+/g, "-")}/${m[2]}`;
+  return { dir, base: `${dir}/${m[3]}` };
 }
 
 /** The turns in `loh transcript` output: [{ role, text, ts, id }] (id: the session line's uuid, "" when it has none). Anything else gives []. */
@@ -46,8 +189,12 @@ export function parseTranscript(text) {
  * of the transcript has the same text.
  */
 export function withPending(turns, pending) {
-  const seen = turns.filter((m) => m.role === "user").map((m) => m.text.trim());
-  const rest = pending.filter((p) => !seen.includes(p.text.trim()));
+  const mine = turns.filter((m) => m.role === "user");
+  const seen = mine.map((m) => m.text.trim());
+  // A message with files is also "in" once a turn lists those files: each upload has a path of its own.
+  const filed = new Set(pending.length ? mine.flatMap((m) => parseAttached(m.text).files.map((f) => f.path)) : []);
+  const listed = (p) => { const f = parseAttached(p.text).files; return f.length > 0 && f.every((x) => filed.has(x.path)); };
+  const rest = pending.filter((p) => !seen.includes(p.text.trim()) && !listed(p));
   return { shown: [...turns, ...rest.map((p) => ({ role: "user", text: p.text, ts: "", from: "", pending: true, unsure: !!p.unsure }))], pending: rest };
 }
 

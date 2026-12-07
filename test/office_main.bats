@@ -49,6 +49,7 @@ const mk = (n, status) => ({ address: "t" + n, name: n, state: "live", agent: "c
 globalThis.TERMS = [mk("scofield", "working"), mk("sheba", "working"), mk("sucre", "idle")];
 globalThis.SELECTED = [];
 export const home = () => "/nohome";
+export const pickFiles = () => new Promise(() => {});
 export const terminals = () => globalThis.TERMS;
 export const panes = () => (globalThis.PANES ||= [{ pane: "p1", tab: "t", mod: "crew-office", focused: true }]);
 export const run = (c, a) => { (globalThis.RUNS ||= []).push([c, a]); if (c === "pane.split") globalThis.PANES.push({ pane: "s" + globalThis.PANES.length + a.pane, tab: (globalThis.PANES.find((p) => p.pane === a.pane) || {}).tab }); };

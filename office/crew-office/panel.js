@@ -1,18 +1,19 @@
 // The chat panel beside the office: the selected agent's card, the activity feed, the chat log read
 // from the agent's Claude Code session (through `loh transcript`) and a message box that sends
-// through `loh tell`. Pure parts live in chat.js and voice.js. The log is fetched again when the agent's
+// through `loh tell`, with photos and videos (picked or dropped, copied by `loh upload`). Pure parts live in chat.js and voice.js. The log is fetched again when the agent's
 // state, step, note or turn changes, which is when herdr redraws the office, with no timer; the mic's
 // clock and the countdown to send what it heard are a one-shot timer each second, only while they run.
 
 import { View, div, image, svg } from "gpui-kit";
 import * as fs from "fs/promises";
 import { v_flex, h_flex, TextareaState, Textarea, TextView, ScrollHandle } from "gpui-base";
-import { terminals, home, appHome } from "herdr";
+import { terminals, home, appHome, pickFiles } from "herdr";
 import { bustEl, iconEl } from "./draw.js";
-import { imagePath, photoDirs, placement, scanPhotos, squareOf, thumbsCall } from "./photos.js";
+import { imagePath, imageSize, photoDirs, placement, scanPhotos, squareOf, thumbsCall } from "./photos.js";
 import { exec } from "./programs.js";
 import { chipsFor, emojiFile, normalise, ownerHas, pngIsSize, pxFor, readStore, REACTIONS, seenId, stripReactionLines, toggleOwner, markTold, mergeStores, ownerWriteCall, withReactionLines } from "./reactions.js";
-import { activityDiff, avatarName, blockedCount, cardRows, clock, copyAll, displayName, copyText, ownerName, enterAction, feedRows, fetchKey, groupLog, markdownOf, parseTranscript, rowSpace, pushFeed, SEND_HINT, sendBlock, speaker, tellCall, tellError, rejectOutcome, tellOutcome, transcriptCall, viaMark, withPending, splitCode } from "./chat.js";
+import { activityDiff, avatarName, blockedCount, cardRows, clock, copyAll, displayName, copyText, ownerName, enterAction, feedRows, fetchKey, groupLog, markdownOf, parseTranscript, rowSpace, pushFeed, SEND_HINT, sendBlock, speaker, tellCall, tellError, rejectOutcome, tellOutcome, transcriptCall, viaMark, withPending, splitCode, admit, attachedText, extensionOf, lengthText, mediaKind, noFramesLine, parseAttached, parseUpload, PASTE_LINE, picturesOf, uploadCall, uploadError, pictureSize, textColumn, SQUARE, SQUARE_GAP, TILE, TILE_GAP } from "./chat.js";
+import { PANEL_MIN } from "./crew.js";
 import { landText, listenCall, MIC_MAX_MS, micError, micFace, SEND_AFTER_MS, voiceTrouble } from "./voice.js";
 // How many of the newest rows' reactions the log follows (see chatLog).
 const FOLLOW_ROWS = 3;
@@ -39,6 +40,9 @@ export function oneNewline(was, now) {
   while (i < was.length && was[i] === now[i]) i++;
   return now[i] === "\n" && now.slice(i + 1) === was.slice(i);
 }
+const ATTACH = "Attach photos or videos";
+const PILL = "#000000a1"; // black at 63 %, under white: it sits on pictures, so no theme colour fits
+const CLEAR = "#00000000";
 const MENU_W = 140, MENU_ROW = 28, MENU_PAD = 4; // the right-click menu: width, row height, padding
 const cap = (w) => (w ? w[0].toUpperCase() + w.slice(1) : w);
 
@@ -116,6 +120,128 @@ export class Panel {
                               // (blind: made without reading the file first, so it is merged into what the file holds)
     this.emojiAsked = false; // the six images have been looked at (once; see loadEmoji)
     this.emojiSrcs = new Map(); // emoji -> the path of its image, for each that is there and the right size; the rest are drawn as glyphs
+    // The files attached and not sent yet, by address, so they stay with their agent as the half-typed text does:
+    // { items: [{ id, src, name, kind, upload (what `loh upload add` printed; null while it runs) }], errors: [red lines] }.
+    this.trays = new Map();
+    this.itemId = 0;
+    this.uploading = Promise.resolve(); // one `loh upload add` at a time, in the order the files were added
+    // An upload's path -> what to draw for it (readPicture). Replaced, not changed, so the log sees a new one.
+    this.pictures = new Map();
+  }
+
+  tray(address) {
+    if (!this.trays.has(address)) this.trays.set(address, { items: [], errors: [] });
+    return this.trays.get(address);
+  }
+
+  // The files in the tray of the chat on screen.
+  items() {
+    return (this.agent && this.trays.has(this.agent.address)) ? this.trays.get(this.agent.address).items : [];
+  }
+
+  // The paperclip: herdr's file picker, for the agent whose chat was on screen when it was clicked.
+  pick(cx) {
+    const a = this.agent;
+    if (!a) return;
+    cx.spawn(async (cx) => {
+      let paths = null;
+      try { paths = await pickFiles({ prompt: ATTACH, multiple: true }); }
+      catch (e) { this.tray(a.address).errors = [`Couldn't open the file picker: ${String((e && e.message) || e).slice(0, 160)}`]; cx.notify(); }
+      if (paths && paths.length) this.attach(a, paths, cx);
+    });
+  }
+
+  // Picked and dropped files go the same way: into the tray, then copied by `loh upload add`, which also makes a
+  // video's frames. The red lines of the last attach go.
+  attach(a, paths, cx) {
+    const tray = this.tray(a.address);
+    const { take, errors } = admit(paths, tray.items.length);
+    tray.errors = errors;
+    this.cancelCountdown(cx); // words heard are not sent by themselves with files that came after them
+    for (const src of take) {
+      const item = { id: ++this.itemId, src, name: src.slice(src.lastIndexOf("/") + 1), kind: mediaKind(src), upload: null };
+      tray.items.push(item);
+      const before = this.uploading;
+      let done;
+      this.uploading = new Promise((ok) => { done = ok; });
+      cx.spawn(async (cx) => {
+        await before;
+        try { await this.copyIn(a, tray, item); } finally { done(); }
+        cx.notify();
+      });
+    }
+    cx.notify();
+  }
+
+  async copyIn(a, tray, item) {
+    if (item.removed) return;
+    const c = uploadCall("add", a, this.host.loh(), item.src);
+    let r = null, thrown = "";
+    try { r = await exec(c.cmd, c.args, c.options); } catch (e) { thrown = String((e && e.message) || e); }
+    const upload = r && r.code === 0 ? parseUpload(r.stdout) : null;
+    if (!upload) {
+      if (item.removed) return;
+      tray.items = tray.items.filter((i) => i !== item);
+      tray.errors = [...tray.errors, uploadError(r, item.src, thrown)];
+      return;
+    }
+    if (item.removed) { await this.discard(a, upload.path); return; }
+    await this.readPictures([upload.path]);
+    item.upload = upload;
+  }
+
+  async discard(a, path) {
+    const c = uploadCall("rm", a, this.host.loh(), path);
+    try { await exec(c.cmd, c.args, c.options); } catch (_) { /* it goes with the uploads of its day */ }
+  }
+
+  // The × on a tile: out of the tray, and its copy and frames deleted.
+  remove(a, item, cx) {
+    const tray = this.tray(a.address);
+    tray.items = tray.items.filter((i) => i !== item);
+    item.removed = true;
+    if (item.upload) cx.spawn(async () => { await this.discard(a, item.upload.path); });
+    cx.notify();
+  }
+
+  // What there is to draw for an upload: { gone: the file is no longer there, and the paths image() takes for the
+  // pictures `loh upload` made (tile, sq, fit), or `full`, the photo itself, when it had no tool to make them;
+  // w and h: the size of the fit or full one }.
+  async readPicture(path) {
+    const at = picturesOf(appHome(), path);
+    const info = { gone: false };
+    if (!at) return info;
+    try { info.gone = !(await fs.exists(path)); } catch (_) { /* cannot say: not missing */ }
+    let names = [];
+    try { names = await fs.readdir(at.dir); } catch (_) { return info; }
+    const base = at.base.slice(at.dir.length + 1);
+    for (const kind of ["tile", "sq", "fit"]) {
+      if (names.includes(`${base}.${kind}.png`)) info[kind] = imagePath(appHome(), `${at.base}.${kind}.png`);
+    }
+    const full = `${base}.full.${path.slice(path.lastIndexOf(".") + 1)}`;
+    if (!info.fit && names.includes(full)) info.full = imagePath(appHome(), `${at.dir}/${full}`);
+    if (info.fit || info.full) {
+      try {
+        const size = imageSize(await fs.readFile(info.fit ? `${at.base}.fit.png` : `${at.dir}/${full}`));
+        if (size) { info.w = size.w; info.h = size.h; }
+      } catch (_) { /* drawn as a square */ }
+    }
+    return info;
+  }
+
+  // Read what to draw for these uploads. Returns whether anything changed.
+  async readPictures(paths) {
+    const read = [];
+    for (const path of paths) read.push([path, await this.readPicture(path)]);
+    // Put in with no wait between: another read may have finished meanwhile.
+    const changed = read.filter(([path, info]) => JSON.stringify(info) !== JSON.stringify(this.pictures.get(path)));
+    if (changed.length) this.pictures = new Map([...this.pictures, ...changed]);
+    return changed.length > 0;
+  }
+
+  // A click on a picture in the log: the system's viewer.
+  openFile(path) {
+    exec("xdg-open", [path], { timeout: 600000 }).catch(() => { /* nothing to open it with */ });
   }
 
   // Make the log's view, with the context the office keeps from its init: herdr makes no view during a render.
@@ -136,7 +262,7 @@ export class Panel {
   logInputs() {
     const a = this.agent || {};
     return [JSON.stringify(this.logTheme), this.address, a.name, a.rawName, this.turns, JSON.stringify(this.pending), this.owner, this.agentR,
-      this.photos, this.emojiSrcs, this.person(), this.width < 320, (this.host.speaking && this.host.speaking()) || "",
+      this.photos, this.emojiSrcs, this.pictures, this.person(), this.width < 320, Math.min(240, textColumn(this.width)), (this.host.speaking && this.host.speaking()) || "",
       this.host.modName && this.host.modName(), this.logRows, this.loaded, this.hover, this.copied, this.codeHover,
       this.logEnd === null]; // (null: the log is to be scrolled to its end again)
   }
@@ -224,6 +350,8 @@ export class Panel {
       // Enter is a send here, and Ctrl/Shift+Enter keeps the newline. send() trims the text, so the newline
       // Enter just put in is not sent; if it lands after the box was cleared, it is cleared again.
       st.on("submit", (e, c) => this.submitted(e, st, c));
+      // A paste that brought no text: a picture on the clipboard, which a mod cannot read.
+      st.on("paste_other", (_e, c) => { this.tray(a.address).errors = [PASTE_LINE]; c.notify(); });
       // The box's border follows the keyboard: accent at 2 px with focus, muted at rest.
       st.on("focus", (_e, c) => { this.focused = true; c.notify(); });
       st.on("blur", (_e, c) => { this.focused = false; c.notify(); });
@@ -342,6 +470,8 @@ export class Panel {
         await this.loadReactions(a);
       }
       cx.notify();
+      const files = this.turns.filter((m) => m.role !== "assistant" && !m.launch).flatMap((m) => parseAttached(m.text).files.map((f) => f.path));
+      if (files.length && (await this.readPictures(files))) cx.notify();
     });
   }
 
@@ -468,15 +598,24 @@ export class Panel {
     const st = a && this.inputs.get(a.address);
     // While a full-terminal window is open the keyboard belongs to that terminal, never to this box.
     if (!a || !st || this.sending || this.mic.phase !== "idle" || (this.host.busy && this.host.busy())) return;
+    const items = this.items();
+    // Send is off while a file is still being copied.
+    if (items.some((i) => !i.upload)) return;
     const text = st.value().trim();
-    if (!text) return;
+    if (!text && !items.length) return;
     this.countdown = null;
     const why = sendBlock(a);
     if (why) { this.error = why; this.notSent = false; cx.notify(); return; }
     this.sending = true;
     this.error = "";
     this.notSent = false;
-    const entry = { text };
+    const uploads = items.map((i) => i.upload);
+    const tray = this.tray(a.address);
+    tray.items = [];
+    tray.errors = [];
+    const putBack = () => { st.set_value(text); tray.items = [...items, ...tray.items]; };
+    // The pending turn is the message as loh will send it, so the transcript's copy replaces it.
+    const entry = { text: attachedText(text, uploads) };
     this.pending.push(entry);
     st.set_value("");
     this.landed = null;
@@ -484,7 +623,7 @@ export class Panel {
     cx.notify();
     // The reactions the agent has not heard of go in front of the text, one line each.
     const included = this.owner.filter((e) => e.gone || !e.told);
-    const c = tellCall(a, this.host.loh(), withReactionLines(this.owner, ownerName(this.person()), text));
+    const c = tellCall(a, this.host.loh(), withReactionLines(this.owner, ownerName(this.person()), text), uploads.map((u) => u.path));
     // Only a "failed" call (loh refused, nothing was sent) puts the text back. A call that was cut
     // off may still deliver: keep the message in the log as unconfirmed and say so, so a second Send
     // does not send it twice.
@@ -510,7 +649,7 @@ export class Panel {
           o.pending = o.pending.filter((p) => p !== entry);
           o.notSent = true;
           o.error = `could not run loh: ${String(rejected.message || rejected || "").slice(0, 160)}`.trim();
-          st.set_value(text);
+          putBack();
         } else {
           unknown();
         }
@@ -521,7 +660,7 @@ export class Panel {
           o.pending = o.pending.filter((p) => p !== entry);
           o.notSent = true;
           o.error = tellError(r, a.name);
-          st.set_value(text);
+          putBack();
         } else if (outcome === "unknown") {
           unknown();
         } else if (included.length) {
@@ -572,9 +711,11 @@ export class Panel {
     else if (v.endsWith("\n")) st.set_value(v.slice(0, -1));
     this.preNl = null;
     const a = this.agent;
-    const why = this.mic.phase !== "idle" ? "the mic is on" : this.sending ? "the last message is still going out" : this.host.busy && this.host.busy() ? "a full terminal window has the keyboard" : !st.value().trim() ? "the box is empty" : a && sendBlock(a) ? "the agent is waiting on a dialog" : "";
+    const items = this.items();
+    const nothing = !st.value().trim() && !items.length;
+    const why = this.mic.phase !== "idle" ? "the mic is on" : this.sending ? "the last message is still going out" : this.host.busy && this.host.busy() ? "a full terminal window has the keyboard" : items.some((i) => !i.upload) ? "a file is still being prepared" : nothing ? "the box is empty" : a && sendBlock(a) ? "the agent is waiting on a dialog" : "";
     if (!why) this.send(cx);
-    else if (!st.value().trim()) cx.notify();
+    else if (nothing) cx.notify();
     else { this.error = `Enter did not send: ${why}.`; this.notSent = false; cx.notify(); }
     if (cx.timer) {
       cx.timer.after(40, (c) => {
@@ -924,8 +1065,16 @@ export class Panel {
     // edges); a full-width divider sits between the log and the composer, which has 8 px above and 12 below.
     const top = v_flex().flex_none().gap(8).px(12).pt(12).pb(8)
       .child(head).child(actions).when(!!factRows, (el) => el.child(factRows)).when(!!notice, (el) => el.child(notice));
-    const composer = v_flex().flex_none().gap(8).px(12).pt(8).pb(12).border_t(1).border_color(t.border)
-      .when(!!this.error, (el) => el.child(div().text_size(12).text_color(t.blocked).whitespace_normal().child(this.notSent ? `Not sent: ${this.error} Your message is back in the box.` : this.error)))
+    const redLine = (line) => div().text_size(12).text_color(t.blocked).whitespace_normal().child(line);
+    const tray = this.trays.get(raw.address) || { items: [], errors: [] };
+    // A video without frames keeps its line until it is sent or removed.
+    const lines = [...tray.errors, ...tray.items.filter((i) => i.upload && i.kind === "video" && !i.upload.frames.length).map((i) => noFramesLine(a.name, i.upload))];
+    // Files dropped anywhere on the composer are attached, for a blocked agent too: attaching is drafting.
+    const composer = v_flex().id("panel-composer").flex_none().gap(8).px(12).pt(8).pb(12).border_t(1).border_color(t.border)
+      .on_drop((e, c) => this.attach(raw, (e && e.paths) || [], c))
+      .when(!!this.error, (el) => el.child(redLine(this.notSent ? `Not sent: ${this.error} Your message is back in the box.` : this.error)))
+      .when(lines.length > 0, (el) => el.child(v_flex().gap(4).children(lines.map(redLine))))
+      .when(tray.items.length > 0, (el) => el.child(this.trayView(raw, tray.items, t)))
       .child(this.form(t, raw, why));
     return v_flex().id("panel").relative().size_full().overflow_hidden().gap(0).font_family(FONT).bg(t.canvas).border_l(1).border_color(t.border)
       .on_mouse_down("right", (e, c) => this.rootRight(e, c))
@@ -963,7 +1112,9 @@ export class Panel {
 
   // One of the mod's own icons (icons/), found under herdr-app's mods/ by the name of the office's copy.
   icon(name, size, color) {
-    return svg(`mods/${this.host.modName ? this.host.modName() : "crew-office"}/icons/${name}.svg`).flex_none().w(size).h(size).text_color(color);
+    const el = svg(`mods/${this.host.modName ? this.host.modName() : "crew-office"}/icons/${name}.svg`).flex_none().w(size).h(size);
+    // With no colour it takes the surrounding text's.
+    return color ? el.text_color(color) : el;
   }
 
   // The row of the log the Speaking line goes under: the newest reply of the agent shown, while it is being read. -1 for none.
@@ -1002,9 +1153,11 @@ export class Panel {
       const key = `m-${id}`;
       // The agent's own messages get the reaction bar; every other row keeps the Copy chip alone.
       const bar = m.role === "assistant" && !m.pending && !!m.id;
+      // The list of files at the end of a message to an agent is drawn as pictures, not as lines. Copy keeps it.
+      const sent = m.role !== "assistant" && !m.launch ? parseAttached(m.text) : { files: [] };
       const body = m.launch
         ? div().text_size(12).text_color(t.muted).whitespace_normal().child(`Launch prompt · ${markdownOf(m)}`)
-        : this.messageBody(m, id, key, head, bar, t);
+        : sent.files.length && !sent.text ? null : this.messageBody(sent.files.length ? { ...m, text: sent.text } : m, id, key, head, bar, t);
       const hovered = this.hover === key || this.copied === key;
       // Maya's spacing (changes-p1.md, Round 2): a new speaker starts 16 px under the last turn, a grouped turn 4 px;
       // 4 px between the name row and the body; 10 px between photo and text (8 at 24 px). Matt's band is 8 px
@@ -1012,13 +1165,15 @@ export class Panel {
       const pic = this.width < 320 ? 24 : 32;
       const chips = chipsFor(m, { owner: this.owner, agent: this.agentR, eyes });
       // (Counted from the end, so drawing earlier rows does not read as something new.)
-      if (i >= log.length - FOLLOW_ROWS) lastChips += `${log.length - i}:${chips.map((c) => `${c.by}${c.emoji}`).join("")};`;
+      // A picture that arrives makes its row taller too.
+      if (i >= log.length - FOLLOW_ROWS) lastChips += `${log.length - i}:${chips.map((c) => `${c.by}${c.emoji}`).join("")}${sent.files.map((f) => (this.pictures.has(f.path) ? "p" : "-")).join("")};`;
       const sp = rowSpace(log, i);
       const text = v_flex().flex_1().min_w(0).gap(4)
         .when(head, (el) => el.child(h_flex().gap(6).items_baseline()
           .child(div().text_size(12).line_height("16px").font_semibold().text_color(t.foreground).child(who))
           .child(div().text_size(12).line_height("16px").text_color(m.unsure ? t.blocked : t.muted).child(`${stamp}${viaMark(m)}`))))
-        .child(body)
+        .when(!!body, (el) => el.child(body))
+        .when(sent.files.length > 0, (el) => el.child(this.logPictures(sent.files, id, textColumn(this.width), t)))
         .when(i === speaking, (el) => el.child(this.speakingLine(t)))
         .when(chips.length > 0, (el) => el.child(this.chips(chips, m, a.name, t)));
       const row = h_flex().id(key).relative().w_full().gap(pic === 24 ? 8 : 10).px(12)
@@ -1082,12 +1237,89 @@ export class Panel {
         .child(div().flex_1().min_w(0).text_size(12).text_color(e.level === "blocked" ? t.blocked : t.foreground).whitespace_normal().child(e.text))));
   }
 
+  // The picture itself, filling a w by h box: the one `loh upload` made at that shape, or the photo cut to it.
+  // null when there is none to show.
+  pictureEl(info, kind, w, h) {
+    const src = info && !info.gone && (info[kind] || null);
+    if (src) return image(src).w(w).h(h).rounded(6);
+    if (!info || info.gone || !info.full || !info.w) return null;
+    const k = Math.max(w / info.w, h / info.h);
+    return image(info.full).absolute().left((w - info.w * k) / 2).top((h - info.h * k) / 2).w(info.w * k).h(info.h * k);
+  }
+
+  // In a picture's place when there is none: a film glyph and the file's kind, or that the file is gone.
+  filmTile(label, t) {
+    return v_flex().size_full().items_center().justify_center().gap(2)
+      .child(this.icon("film", 16, t.muted))
+      .child(div().text_size(10).line_height("12px").text_color(t.muted).child(label));
+  }
+
+  // "▶ 0:42" at the bottom left of a video's picture.
+  pill(length, size, line) {
+    return h_flex().absolute().left(3).bottom(3).px(4).rounded(4).bg(PILL).text_size(size).line_height(line).font_semibold().text_color("#ffffff")
+      .child(length ? `▶ ${length}` : "▶");
+  }
+
+  // The files of a message in the log: one keeps its shape, two or more are squares, three to a row at 360.
+  logPictures(files, id, column, t) {
+    const one = files.length === 1;
+    const cell = (f, n) => {
+      const info = this.pictures.get(f.path);
+      const size = one && info && !info.gone ? pictureSize(info, column) : { w: SQUARE, h: SQUARE };
+      const picture = this.pictureEl(info, one ? "fit" : "sq", size.w, size.h);
+      const gone = !!(info && info.gone);
+      return div().id(`pic-${id}-${n}`).relative().flex_none().w(size.w).h(size.h).rounded(6).overflow_hidden().bg(t.raised)
+        .tooltip(`Open ${f.name}`).accessibility_label(`Open ${f.name}`)
+        .when(!gone, (el) => el.cursor_pointer().on_click((_e, c) => { c.stop_propagation(); this.openFile(f.path); }))
+        .child(picture || this.filmTile(gone ? "Missing" : extensionOf(f.path).toUpperCase(), t))
+        .when(!!picture && f.kind === "video", (el) => el.child(this.pill(f.length, 11, "18px")))
+        .when(!gone, (el) => el.child(div().id(`pic-edge-${id}-${n}`).absolute().left(0).top(0).w(size.w).h(size.h).rounded(6).border_2().border_color(CLEAR)
+          .hover((e) => e.border_color(t.accent))));
+    };
+    return h_flex().flex_wrap().items_start().gap(SQUARE_GAP).children(files.map(cell));
+  }
+
+  // The tray above the box: a 56 px tile for each file, in the order added, with a × that is always there.
+  trayView(a, items, t) {
+    const tile = (item) => {
+      const u = item.upload;
+      const info = u && this.pictures.get(u.path);
+      const picture = u && this.pictureEl(info, "tile", TILE, TILE);
+      const face = !u ? h_flex().size_full().items_center().justify_center().child(this.icon("spinner", 16, t.muted).spin(900))
+        : picture || this.filmTile(extensionOf(u.path).toUpperCase(), t);
+      return div().id(`tray-${item.id}`).relative().flex_none().w(TILE).h(TILE).rounded(6).overflow_hidden().bg(t.raised)
+        .child(face)
+        .when(!!u && item.kind === "video" && u.frames.length > 0, (el) => el.child(this.pill(u.secs == null ? "" : lengthText(u.secs), 10, "12px")))
+        .child(div().absolute().left(0).top(0).w(TILE).h(TILE).rounded(6).border_1().border_color(t.border))
+        .child(h_flex().id(`tray-x-${item.id}`).absolute().top(3).right(3).w(18).h(18).items_center().justify_center().rounded_full()
+          .bg(t.popover).border_1().border_color(t.input).text_size(12).line_height("12px").text_color(t.muted).cursor_pointer()
+          .hover((e) => e.text_color(t.foreground))
+          .tooltip(`Remove ${item.name}`).accessibility_label(`Remove ${item.name}`)
+          .on_click((_e, c) => { c.stop_propagation(); this.remove(a, item, c); })
+          .child("×"));
+    };
+    return h_flex().flex_wrap().gap(TILE_GAP).children(items.map(tile));
+  }
+
+  // The paperclip: the mic's twin, on the box's left.
+  attachButton(t) {
+    return h_flex().id("panel-attach").flex_none().w(30).h(30).items_center().justify_center().rounded(6).border_1()
+      .border_color(t.border).bg(t.surface).text_color(t.muted).cursor_pointer().hover((e) => e.bg(t.hover).text_color(t.foreground))
+      .accessibility_label(ATTACH).tooltip(ATTACH)
+      .on_click((_e, c) => this.pick(c))
+      .child(this.icon("clip", 16));
+  }
+
   // The message box, as designed: 13 px on an 18 px line, 8 px inside the border (4 above and below), grows from
   // 1 row (28 px) to 6 (118 px). Border: muted at rest, accent at 2 px with focus; the padding gives 1 px back so
   // the box does not change size. Send is a solid button the height of the one-row box, at the box's bottom, with
-  // the mic between them. While the mic records or transcribes, a line saying so stands where the box was.
+  // the mic between them. While the mic records or transcribes, a line saying so stands where the box was. The
+  // paperclip is on the left, except at the panel's narrowest, where dropping a file is the way in.
   form(t, a, why) {
     const on = this.focused;
+    const items = this.items();
+    const preparing = items.some((i) => !i.upload);
+    const making = items.find((i) => !i.upload && i.kind === "video");
     const face = micFace(this.mic, { now: Date.now(), address: a.address, landed: this.landed === a.address, capped: this.landedCapped, countdown: this.countdown });
     const box = face.live ? this.liveBox(face, t) : div().flex_1().min_w(0).min_h(30).rounded(6).bg(t.surface).text_size(14).line_height("20px").text_color(t.foreground)
       .when(on, (el) => el.border_2().border_color(t.accent).px(7).py(3))
@@ -1099,11 +1331,12 @@ export class Panel {
       .on_mouse_down("right", (_e, c) => { this.pressRight({ kind: "box" }); this.cancelCountdown(c); })
       .child(Textarea.new(this.inputs.get(a.address)).text_size(14).line_height("20px").p(0).border_0());
     const send = h_flex().id("panel-send").flex_none().h(30).px(14).items_center().justify_center().rounded(6).bg(t.solid)
-      .text_size(13).font_bold().text_color(t.solid_foreground).opacity(why || this.sending || face.sendOff ? 0.5 : 1)
+      .text_size(13).font_bold().text_color(t.solid_foreground).opacity(why || this.sending || preparing || face.sendOff ? 0.5 : 1)
       .cursor_pointer().on_click((_e, c) => this.send(c)).child(this.sending ? "Sending…" : "Send");
+    const hint = making && this.mic.phase === "idle" ? `Making frames from ${making.name}…` : face.hint;
     return v_flex().flex_none().gap(4)
-      .child(h_flex().gap(6).items_end().child(box).child(this.micButton(face, t)).child(send))
-      .when(!why || this.mic.phase !== "idle" || !!face.cancel, (el) => el.child(face.cancel ? this.countdownLine(face, t) : div().text_size(11).text_color(t.muted).child(face.hint)));
+      .child(h_flex().gap(6).items_end().when(this.width > PANEL_MIN, (el) => el.child(this.attachButton(t))).child(box).child(this.micButton(face, t)).child(send))
+      .when(!why || this.mic.phase !== "idle" || !!face.cancel || !!making, (el) => el.child(face.cancel ? this.countdownLine(face, t) : div().text_size(11).text_color(t.muted).child(hint)));
   }
 
   // "Sending in 3 s · Cancel": the hint line, with a link in the style of Copy all.

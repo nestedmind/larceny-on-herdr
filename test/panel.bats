@@ -359,3 +359,129 @@ console.log(chat.avatarName({ role: "user" }, a), chat.avatarName({ role: "assis
   [ "$status" -eq 0 ]
   [ "$output" = 'owner scofield amy ""' ]
 }
+
+# --- photos and videos (#250) ------------------------------------------------
+
+@test "panel: parseAttached reads the list loh tell writes and leaves the text" {
+  run chat_js '
+const dir = "/home/m/my ws/.loh/uploads/2026-12-07";
+const msg = `Here are the kitchen and a walk-through.\n\nAttached (3):\n${dir}/153012-kitchen.jpg (photo)\n${dir}/153012-walkthrough.mp4 (video, 0:42)\n  frames: ${dir}/153012-walkthrough-f1.jpg ${dir}/153012-walkthrough-f2.jpg\n${dir}/153012-old.mov`;
+const r = chat.parseAttached(msg);
+console.log(r.text);
+for (const f of r.files) console.log([f.name, f.kind, f.length, f.path.slice(dir.length + 1)].join("|"));
+console.log(JSON.stringify(chat.parseAttached(`Attached (1):\n${dir}/153012-a.png (photo)`).text));'
+  [ "$status" -eq 0 ]
+  [ "${lines[0]}" = "Here are the kitchen and a walk-through." ]
+  [ "${lines[1]}" = "kitchen.jpg|photo||153012-kitchen.jpg" ]
+  [ "${lines[2]}" = "walkthrough.mp4|video|0:42|153012-walkthrough.mp4" ]
+  [ "${lines[3]}" = "old.mov|video||153012-old.mov" ]
+  [ "${lines[4]}" = '""' ]
+}
+
+@test "panel: parseAttached leaves a text that is not that list as it is" {
+  run chat_js '
+const d = "/ws/.loh/uploads/2026-12-07";
+const not = [
+  "Attached (1):",
+  `Attached (2):\n${d}/a.jpg (photo)`,                       // the count does not match
+  `Attached (1):\n/etc/passwd.jpg (photo)`,                   // not under .loh/uploads
+  `Attached (1):\n${d}/../../x.jpg (photo)`,
+  `Attached (1):\n${d}/a.pdf`,                                // not a photo or video
+  `Attached (1):\n${d}/a.jpg`,                                // a photo is always marked
+  `Attached (1):\n${d}/a.jpg (photo)\nand more after it`,     // the list ends a message
+  "no list at all",
+];
+console.log(not.every((t) => { const r = chat.parseAttached(t); return r.text === t && r.files.length === 0; }));'
+  [ "$status" -eq 0 ]
+  [ "$output" = true ]
+}
+
+@test "panel: only photos and videos are taken, and 10 a message" {
+  run chat_js '
+let r = chat.admit(["/a/kitchen.JPG", "/a/floorplan.pdf", "/a/w.webm", "/a/noext"], 0);
+console.log(r.take.join(" "));
+console.log(r.errors.join("\n"));
+r = chat.admit(["/a/1.png", "/a/2.png", "/a/3.png"], 8);
+console.log(r.take.length, r.errors.join("|"));
+console.log(chat.admit(["/a/x.gif"], 10).take.length, chat.admit(["/a/x.gif"], 9).errors.length);'
+  [ "$status" -eq 0 ]
+  [ "${lines[0]}" = "/a/kitchen.JPG /a/w.webm" ]
+  [ "${lines[1]}" = "floorplan.pdf isn't a photo or video, so it wasn't attached." ]
+  [ "${lines[2]}" = "noext isn't a photo or video, so it wasn't attached." ]
+  [ "${lines[3]}" = "2 A message can carry 10 files. The rest weren't attached." ]
+  [ "${lines[4]}" = "0 0" ]
+}
+
+@test "panel: a refused file shows loh's own line, the size limit included" {
+  run chat_js '
+console.log(chat.uploadError({ code: 3, stderr: "loh: garden.mov is 1.4 GB. A video can be up to 500 MB, so it wasn\x27t attached.\n" }, "/a/garden.mov"));
+console.log(chat.uploadError({ code: 1, stderr: "loh: no .loh/workspace.md found in /x or any parent\n" }, "/a/kitchen.jpg"));
+console.log(chat.uploadError(null, "/a/kitchen.jpg", "spawn loh ENOENT"));'
+  [ "$status" -eq 0 ]
+  [ "${lines[0]}" = "garden.mov is 1.4 GB. A video can be up to 500 MB, so it wasn't attached." ]
+  [ "${lines[1]}" = "Couldn't save kitchen.jpg to .loh/uploads: no .loh/workspace.md found in /x or any parent. It wasn't attached." ]
+  [ "${lines[2]}" = "Couldn't save kitchen.jpg to .loh/uploads: spawn loh ENOENT. It wasn't attached." ]
+}
+
+@test "panel: a video without frames says the agent cannot see it" {
+  run chat_js '
+console.log(chat.noFramesLine("Sara", { name: "walkthrough.mp4", ffmpeg: false }));
+console.log(chat.noFramesLine("Sara", { name: "broken.mp4", ffmpeg: true }));'
+  [ "$status" -eq 0 ]
+  [ "${lines[0]}" = "ffmpeg isn't installed, so Sara gets walkthrough.mp4 without frames and can't see it." ]
+  [ "${lines[1]}" = "Couldn't make frames from broken.mp4, so Sara gets it without them and can't see it." ]
+}
+
+@test "panel: the upload and tell calls pass paths as arguments of their own" {
+  run chat_js '
+const a = { rawName: "sara", cwd: "/ws" };
+console.log(JSON.stringify(chat.uploadCall("add", a, "/bin/loh", "/a/-rf; x.jpg")));
+console.log(JSON.stringify(chat.tellCall(a, undefined, "", ["/ws/u/1.jpg", "/ws/u/2.mp4"]).args));'
+  [ "$status" -eq 0 ]
+  [ "${lines[0]}" = '{"cmd":"/bin/loh","args":["upload","add","/a/-rf; x.jpg"],"options":{"cwd":"/ws","timeout":300000}}' ]
+  [ "${lines[1]}" = '["tell","sara","","--attach","/ws/u/1.jpg","/ws/u/2.mp4"]' ]
+}
+
+@test "panel: a sent message with files stays pending until the transcript has those files" {
+  run chat_js '
+const d = "/ws/.loh/uploads/2026-12-07";
+const sent = chat.attachedText("look", [{ path: `${d}/1.jpg`, kind: "photo", frames: [] }]);
+// The same files under a text the session wrote differently.
+let r = chat.withPending([{ role: "user", text: `look\nAttached (1):\n${d}/1.jpg (photo)`, ts: "" }], [{ text: sent }]);
+console.log(r.shown.length, r.pending.length);
+r = chat.withPending([{ role: "user", text: `look\n\nAttached (1):\n${d}/other.jpg (photo)`, ts: "" }], [{ text: sent }]);
+console.log(r.shown.length, r.pending.length);'
+  [ "$status" -eq 0 ]
+  [ "${lines[0]}" = "1 0" ]
+  [ "${lines[1]}" = "2 1" ]
+}
+
+@test "panel: the office's pictures of an upload are where loh puts them" {
+  run chat_js '
+const p = chat.picturesOf("/home/m/.config/herdr-app", "/home/m/my ws/é_x/.loh/uploads/2026-12-07/153012-a.jpg");
+console.log(p.dir);
+console.log(p.base);
+console.log(chat.picturesOf("/app", "/etc/passwd"));'
+  [ "$status" -eq 0 ]
+  expect="/home/m/.config/herdr-app/crew-office-uploads/$(printf '%s' "/home/m/my ws/é_x" | LC_ALL=C tr -cs 'A-Za-z0-9' '-')/2026-12-07"
+  [ "${lines[0]}" = "$expect" ]
+  [ "${lines[1]}" = "$expect/153012-a.jpg" ]
+  [ "${lines[2]}" = "null" ]
+}
+
+@test "panel: at 260 px three tiles fit a row of the tray, five at 360, and the log's squares go two and three to a row" {
+  run chat_js '
+const row = (width, size, gap) => Math.floor((width + gap) / (size + gap));
+for (const w of [260, 360]) console.log(w, row(w - 24, chat.TILE, chat.TILE_GAP), chat.textColumn(w), row(chat.textColumn(w), chat.SQUARE, chat.SQUARE_GAP));'
+  [ "$status" -eq 0 ]
+  [ "${lines[0]}" = "260 3 204 2" ]
+  [ "${lines[1]}" = "360 5 294 3" ]
+}
+
+@test "panel: one picture keeps its shape, within 240 by 180 and the text column at 260 px" {
+  run chat_js '
+const at = (w, h, width) => JSON.stringify(chat.pictureSize({ w, h }, chat.textColumn(width)));
+console.log(at(480, 320, 360), at(480, 320, 260), at(240, 360, 260), at(40, 30, 360), JSON.stringify(chat.pictureSize(undefined, 204)));'
+  [ "$status" -eq 0 ]
+  [ "$output" = '{"w":240,"h":160} {"w":204,"h":136} {"w":120,"h":180} {"w":40,"h":30} {"w":92,"h":92}' ]
+}
