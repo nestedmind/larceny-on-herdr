@@ -260,8 +260,8 @@ old_gone() {
 # --- the real tools ----------------------------------------------------------
 
 @test "upload add makes real frames and pictures with ffmpeg and magick" {
+  PATH="$REAL_PATH" # without the stand-ins
   command -v ffmpeg >/dev/null && command -v ffprobe >/dev/null && command -v magick >/dev/null || skip "ffmpeg, ffprobe or magick not installed"
-  PATH="$REAL_PATH"
   ffmpeg -nostdin -v error -f lavfi -i testsrc=size=640x360:rate=10:duration=2 -pix_fmt yuv420p "$SRC/clip.mp4"
   magick -size 1200x300 xc:orange "$SRC/wide.png"
   add "$SRC/clip.mp4"

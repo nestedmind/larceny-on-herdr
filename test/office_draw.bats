@@ -432,7 +432,7 @@ console.log(log.builds);'
   run grep -c 'text_size(14).line_height("20px")' "$BATS_TEST_DIRNAME/../office/crew-office/panel.js"
   [ "$output" = "4" ]  # the log, the box (its frame and its text) and the mic line that stands in for the box
   run grep -c 'min_h(30)\|\.h(30)' "$BATS_TEST_DIRNAME/../office/crew-office/panel.js"
-  [ "$output" = "4" ]  # the box and Send, and the mic button and its live line, all 30
+  [ "$output" = "5" ]  # the box and Send, the mic button and its live line, and the paperclip, all 30
 }
 
 @test "Waffles is drawn from above: long left-right facing east or west, long up and down facing north or south" {
