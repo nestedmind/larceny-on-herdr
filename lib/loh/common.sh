@@ -610,6 +610,34 @@ agent_name() {
   printf '%s' "$n"
 }
 
+# Uploads: the photos and videos Matt attaches in the office (`loh upload`),
+# kept in <root>/.loh/uploads/<YYYY-MM-DD>/ for UPLOAD_KEEP_DAYS days.
+UPLOAD_KEEP_DAYS=30
+
+# upload_pictures_dir <workspace root>: where the office's small pictures of the
+# uploads are. herdr's image() loads only from inside herdr-app's folder, so they
+# cannot sit beside the uploads. The office derives the same path from an
+# upload's own (picturesOf in chat.js).
+upload_pictures_dir() {
+  printf '%s/crew-office-uploads/%s\n' "${HERDR_APP_HOME:-$HOME/.config/herdr-app}" \
+    "$(printf '%s' "$1" | LC_ALL=C tr -cs 'A-Za-z0-9' '-')"
+}
+
+# clean_uploads <workspace root>: delete the day folders older than
+# UPLOAD_KEEP_DAYS days, and their pictures. Only folders named as a date go.
+clean_uploads() {
+  local up="$1/.loh/uploads" cutoff dir day pictures
+  [[ -d "$up" ]] || return 0
+  cutoff="$(date -d "$UPLOAD_KEEP_DAYS days ago" +%F 2>/dev/null || date -v-"$UPLOAD_KEEP_DAYS"d +%F)" || return 0
+  pictures="$(upload_pictures_dir "$1")"
+  for dir in "$up"/*/ "$pictures"/*/; do
+    dir="${dir%/}"
+    day="${dir##*/}"
+    [[ "$day" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ && "$day" < "$cutoff" && -d "$dir" && ! -L "$dir" ]] || continue
+    rm -rf -- "$dir" 2>/dev/null || true
+  done
+}
+
 # claude_session_dir <cwd>: print the folder where Claude Code keeps the
 # sessions of an agent that runs in <cwd>: every non-alphanumeric character of
 # the cwd becomes "-", under ${LOH_CLAUDE_PROJECTS:-~/.claude/projects}.

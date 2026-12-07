@@ -30,9 +30,10 @@ const el = () => {
       if (k === "child" || k === "children") node.kids.push(...[a[0]].flat().map((x) => (x && x.paint ? x.paint() : x)));
       if (k === "on_mouse_down") node.down[a[0]] = a[1];
       if (k === "on_click") node.click = a[0];
+      if (k === "tooltip") node.tip = a[0];
       if (k === "when" && a[0]) a[1](self);
       if (k === "on_mouse_down") (globalThis.HANDLERS ||= []).push(a);
-      if (k === "on_click" || k === "on_hover" || k === "on_selection_change") (globalThis.ON ||= {})[`${id}:${k}`] = a[0];
+      if (k === "on_click" || k === "on_drop" || k === "on_hover" || k === "on_selection_change") (globalThis.ON ||= {})[`${id}:${k}`] = a[0];
       return self;
     };
   } });
@@ -55,6 +56,7 @@ export const ScrollHandle = { new: () => ({ scroll_to_item(i) { (globalThis.SCRO
 JS
   cat > "$d/node_modules/herdr/index.js" <<'JS'
 export const terminals = () => [];
+export const pickFiles = (o) => new Promise((resolve, reject) => { (globalThis.PICKS ||= []).push({ o, resolve, reject }); });
 export const home = () => process.env.PHOME || "/nohome";
 export const appHome = () => (process.env.PHOME || "/nohome") + "/.config/herdr-app";
 import { execFile } from "node:child_process";
@@ -1945,4 +1947,266 @@ click((cx) => p.copy("m-a0", "y", cx));
 console.log(stopped.join(), globalThis.REPAINTS.join());'
   [ "$status" -eq 0 ]
   [ "$output" = "true office" ]
+}
+
+# --- photos and videos (#250) -------------------------------------------------
+# The tray, the paperclip, drop and the log's pictures. loh is not run: a test answers each `loh upload` itself.
+ATT_JS='
+const th = '"$THEME"';
+let root;
+const draw = () => { globalThis.ON = {}; globalThis.VIEWS = []; globalThis.IMAGES = []; click((cx) => { root = panel.render(th, {}, cx); }); return root; };
+const nodes = (n, out = []) => { if (n && n.node) { out.push(n.node); for (const k of n.node.kids) nodes(k, out); } return out; };
+const find = (id) => nodes(draw()).find((n) => n.id === id);
+const ids = (re) => nodes(draw()).map((n) => n.id).filter((id) => re.test(id));
+const strings = (n, out = []) => { for (const k of (n && n.node ? n.node.kids : [])) { if (typeof k === "string") out.push(k); else strings(k, out); } return out; };
+const shows = () => strings(draw());
+const shown = (re) => shows().filter((s) => re.test(s));
+const tick = () => new Promise((r) => setTimeout(r, 20));
+const press = async (id) => { draw(); click((cx) => globalThis.ON[id + ":on_click"]({ }, { ...cx, stop_propagation() {}, notify: cx.notify, spawn: cx.spawn, timer: cx.timer })); await tick(); };
+const drop = async (...paths) => { draw(); click((cx) => globalThis.ON["panel-composer:on_drop"]({ paths }, cx)); await tick(); };
+const tiles = () => ids(/^tray-\d+$/);
+const ran = () => (globalThis.CALLS || []).map((c) => c.a.join(" "));
+const U = "/ws/.loh/uploads/2026-12-07";
+const upload = (name, more = {}) => ({ path: `${U}/153012-${name}`, name, kind: /\.(mp4|mov|webm)$/.test(name) ? "video" : "photo", secs: null, frames: [], ffmpeg: true, ...more });
+const video = (name = "walkthrough.mp4") => upload(name, { secs: 42, frames: [1, 2, 3, 4].map((i) => `${U}/153012-${name.split(".")[0]}-f${i}.jpg`) });
+// Answer the oldest `loh upload add` still waiting.
+let answered = 0;
+const adds = () => globalThis.CALLS.filter((c) => c.a[0] === "upload" && c.a[1] === "add");
+const answer = async (u) => { const c = adds()[answered++]; c.resolve(u.code ? u : { code: 0, stdout: JSON.stringify(u), stderr: "" }); await tick(); };
+const tells = () => globalThis.CALLS.filter((c) => c.a[0] === "tell");
+'
+
+@test "attach: the paperclip picks files, they are copied one at a time, and Send waits for them" {
+  run panel_js "$ATT_JS"'
+console.log(find("panel-attach").tip);
+await press("panel-attach");
+console.log(JSON.stringify(globalThis.PICKS[0].o));
+globalThis.PICKS[0].resolve(["/home/m/kitchen.jpg", "/home/m/walkthrough.mp4"]);
+await tick();
+console.log(JSON.stringify([ran(), adds()[0].c, tiles().length]));
+await answer(upload("kitchen.jpg"));
+console.log(JSON.stringify([ran().length, shown(/Making frames/)]));
+input.text = "look";
+click((cx) => panel.send(cx));
+click((cx) => input.handlers.submit({}, cx));
+console.log(JSON.stringify([tells().length, panel.error]));
+await answer(video());
+console.log(JSON.stringify([tiles().length, shown(/Making frames/), shown(/^▶/)]));'
+  [ "$status" -eq 0 ]
+  [ "${lines[0]}" = "Attach photos or videos" ]
+  [ "${lines[1]}" = '{"prompt":"Attach photos or videos","multiple":true}' ]
+  [ "${lines[2]}" = '[["upload add /home/m/kitchen.jpg"],"loh",2]' ]
+  [ "${lines[3]}" = '[2,["Making frames from walkthrough.mp4…"]]' ]
+  [ "${lines[4]}" = '[0,"Enter did not send: a file is still being prepared."]' ]
+  [ "${lines[5]}" = '[2,[],["▶ 0:42"]]' ]
+}
+
+@test "attach: Send passes the uploads to loh tell, empties the tray and shows the message at once" {
+  run panel_js "$ATT_JS"'
+await drop("/home/m/kitchen.jpg", "/home/m/walkthrough.mp4");
+await answer(upload("kitchen.jpg")); await answer(video());
+input.text = "look";
+click((cx) => panel.send(cx));
+await tick();
+console.log(JSON.stringify(tells()[0].a));
+console.log(JSON.stringify([tiles().length, input.text, panel.pending[0].text.split("\n").slice(0, 4)]));'
+  [ "$status" -eq 0 ]
+  [ "${lines[0]}" = '["tell","scofield","look","--attach","/ws/.loh/uploads/2026-12-07/153012-kitchen.jpg","/ws/.loh/uploads/2026-12-07/153012-walkthrough.mp4"]' ]
+  [ "${lines[1]}" = '[0,"",["look","","Attached (2):","/ws/.loh/uploads/2026-12-07/153012-kitchen.jpg (photo)"]]' ]
+}
+
+@test "attach: a message can be only files, by Enter too, and a refused send puts them back" {
+  run panel_js "$ATT_JS"'
+await drop("/home/m/kitchen.jpg");
+await answer(upload("kitchen.jpg"));
+input.text = "";
+click((cx) => input.handlers.submit({}, cx));
+await tick();
+console.log(JSON.stringify(tells()[0].a.slice(2, 4)), tiles().length);
+tells()[0].resolve({ code: 9, stdout: "", stderr: "loh: scofield is blocked on a dialog\n" });
+await tick();
+console.log(JSON.stringify([tiles().length, panel.pending.length, panel.notSent]));'
+  [ "$status" -eq 0 ]
+  [ "${lines[0]}" = '["","--attach"] 0' ]
+  [ "${lines[1]}" = '[1,0,true]' ]
+}
+
+@test "attach: refused files say why on the red line, the others stay, and the next attach clears it" {
+  run panel_js "$ATT_JS"'
+await drop("/home/m/floorplan.pdf", "/home/m/garden.mov", "/home/m/kitchen.jpg");
+await answer({ code: 3, stdout: "", stderr: "loh: garden.mov is 1.4 GB. A video can be up to 500 MB, so it wasn\x27t attached.\n" });
+await answer(upload("kitchen.jpg"));
+console.log(JSON.stringify([tiles().length, shown(/wasn.t attached/)]));
+await drop(...Array.from({ length: 10 }, (_, i) => `/home/m/${i}.png`));
+console.log(JSON.stringify([tiles().length, shown(/attached/)]));'
+  [ "$status" -eq 0 ]
+  [ "${lines[0]}" = "[1,[\"floorplan.pdf isn't a photo or video, so it wasn't attached.\",\"garden.mov is 1.4 GB. A video can be up to 500 MB, so it wasn't attached.\"]]" ]
+  [ "${lines[1]}" = "[10,[\"A message can carry 10 files. The rest weren't attached.\"]]" ]
+}
+
+@test "attach: the × takes a file out and deletes its copy, also one still being copied" {
+  run panel_js "$ATT_JS"'
+await drop("/home/m/kitchen.jpg", "/home/m/hall.jpg");
+await answer(upload("kitchen.jpg"));
+const [first, second] = tiles();
+const x = (id) => id.replace("tray-", "tray-x-");
+console.log(find(x(first)).tip, "|", find(x(second)).tip);
+await press(x(second));
+await press(x(first));
+console.log(JSON.stringify([tiles().length, ran().filter((c) => c.startsWith("upload rm"))]));
+await answer(upload("hall.jpg"));
+console.log(JSON.stringify(ran().filter((c) => c.startsWith("upload rm"))));'
+  [ "$status" -eq 0 ]
+  [ "${lines[0]}" = "Remove kitchen.jpg | Remove hall.jpg" ]
+  [ "${lines[1]}" = '[0,["upload rm /ws/.loh/uploads/2026-12-07/153012-kitchen.jpg"]]' ]
+  [ "${lines[2]}" = '["upload rm /ws/.loh/uploads/2026-12-07/153012-kitchen.jpg","upload rm /ws/.loh/uploads/2026-12-07/153012-hall.jpg"]' ]
+}
+
+@test "attach: the tray belongs to its agent and stays when Matt switches chats" {
+  run panel_js "$ATT_JS"'
+await drop("/home/m/kitchen.jpg");
+await answer(upload("kitchen.jpg"));
+click((cx) => panel.select({ ...agent, address: "t2", name: "Amy", rawName: "amy" }, cx));
+console.log(tiles().length);
+click((cx) => panel.select(agent, cx));
+console.log(tiles().length);'
+  [ "$status" -eq 0 ]
+  [ "${lines[0]}" = "0" ]
+  [ "${lines[1]}" = "1" ]
+}
+
+@test "attach: without ffmpeg the video is a film tile and the line stays until it is removed" {
+  run panel_js "$ATT_JS"'
+await drop("/home/m/walkthrough.mp4");
+await answer(upload("walkthrough.mp4", { ffmpeg: false }));
+console.log(JSON.stringify([shown(/ffmpeg/), shown(/^MP4$/), shown(/^▶/)]));
+await drop("/home/m/kitchen.jpg");
+await answer(upload("kitchen.jpg"));
+console.log(shown(/ffmpeg/).length);
+await press(tiles()[0].replace("tray-", "tray-x-"));
+console.log(shown(/ffmpeg/).length);'
+  [ "$status" -eq 0 ]
+  [ "${lines[0]}" = "[[\"ffmpeg isn't installed, so Scofield gets walkthrough.mp4 without frames and can't see it.\"],[\"MP4\"],[]]" ]
+  [ "${lines[1]}" = "1" ]
+  [ "${lines[2]}" = "0" ]
+}
+
+@test "attach: a pasted picture gets the paste line" {
+  run panel_js "$ATT_JS"'
+click((cx) => input.handlers.paste_other({}, cx));
+console.log(shown(/pasted/)[0]);'
+  [ "$status" -eq 0 ]
+  [ "$output" = "A pasted picture can't be read here. Drop the file on the box, or use the paperclip." ]
+}
+
+@test "attach: at the narrowest width the paperclip is hidden and dropping still works" {
+  run panel_js "$ATT_JS"'
+let width = 260;
+panel.host.width = () => width;
+console.log(!!find("panel-attach"));
+await drop("/home/m/kitchen.jpg");
+console.log(tiles().length);
+width = 261;
+console.log(!!find("panel-attach"));'
+  [ "$status" -eq 0 ]
+  [ "${lines[0]}" = "false" ]
+  [ "${lines[1]}" = "1" ]
+  [ "${lines[2]}" = "true" ]
+}
+
+@test "attach: a blocked agent takes files into the tray, and they stay until Send is back" {
+  run panel_js "$ATT_JS"'
+const blocked = { ...agent, status: "blocked", kind: "permission" };
+panel.agent = blocked;
+console.log(!!find("panel-attach"));
+await drop("/home/m/kitchen.jpg");
+await answer(upload("kitchen.jpg"));
+click((cx) => panel.send(cx));
+console.log(tells().length, tiles().length);'
+  [ "$status" -eq 0 ]
+  [ "${lines[0]}" = "true" ]
+  [ "${lines[1]}" = "0 1" ]
+}
+
+# A message with files in the log, its pictures laid out as `loh upload` leaves them.
+LOG_ATT_JS='
+const fsx = await import("node:fs");
+const app = process.env.PHOME + "/.config/herdr-app";
+const ws = process.env.PHOME + "/ws";
+const up = `${ws}/.loh/uploads/2026-12-07`;
+const dir = `${app}/crew-office-uploads/${ws.replace(/[^A-Za-z0-9]+/g, "-")}/2026-12-07`;
+fsx.mkdirSync(up, { recursive: true }); fsx.mkdirSync(dir, { recursive: true });
+const png = (w, h) => { const b = Buffer.alloc(24); b.writeUInt32BE(0x89504e47, 0); b.writeUInt32BE(w, 16); b.writeUInt32BE(h, 20); return b; };
+const put = (name, w, h) => { fsx.writeFileSync(`${up}/${name}`, "x"); for (const [k, s] of [["tile", [112, 112]], ["sq", [184, 184]], ["fit", [w, h]]]) fsx.writeFileSync(`${dir}/${name}.${k}.png`, png(...s)); };
+put("153012-kitchen.jpg", 480, 120); put("153012-walk.mp4", 480, 270);
+const load = async (text) => { click((cx) => { panel.wantKey = "k"; panel.fetchedKey = null; panel.load(cx); });
+  calls().filter((c) => c.a[0] === "transcript").at(-1).resolve({ code: 0, stdout: JSON.stringify([{ role: "user", text, ts: "", id: "u1" }]) }); await tick(); await tick(); };
+const msg = `The kitchen.\n\nAttached (3):\n${up}/153012-kitchen.jpg (photo)\n${up}/153012-walk.mp4 (video, 0:42)\n  frames: ${up}/153012-walk-f1.jpg\n${up}/153012-gone.jpg (photo)`;
+'
+
+@test "log: pictures under the text, opening a file, Missing, and Copy with the paths" {
+  mkdir -p "$BATS_TEST_TMPDIR/home"
+  PHOME="$BATS_TEST_TMPDIR/home" run panel_js "$ATT_JS$LOG_ATT_JS"'
+await load(msg);
+draw();
+console.log(JSON.stringify(globalThis.VIEWS.map((v) => v[1])));
+console.log(JSON.stringify(globalThis.IMAGES.filter((p) => p.includes("crew-office-uploads")).map((p) => p.split("/").at(-1))));
+const pics = nodes(draw()).filter((n) => /^pic-(?!edge)/.test(n.id));
+console.log(JSON.stringify(pics.map((n) => n.tip)), JSON.stringify([shown(/^▶/), shown(/^Missing$/)]));
+click((cx) => pics[1].click({}, { ...cx, stop_propagation() {} }));
+console.log(JSON.stringify([calls().at(-1).c, calls().at(-1).a[0] === `${up}/153012-walk.mp4`]));
+click((cx) => panel.pressRight({ kind: "message", key: "m1", text: panel.turns[0].text }));
+click((cx) => panel.rootRight({ local_position: { x: 1, y: 1 } }, cx));
+click((cx) => panel.pickMenu("copy", cx));
+console.log(globalThis.CLIP.at(-1) === msg);'
+  [ "$status" -eq 0 ]
+  [ "${lines[0]}" = '["The kitchen."]' ]
+  [ "${lines[1]}" = '["153012-kitchen.jpg.sq.png","153012-walk.mp4.sq.png"]' ]
+  [ "${lines[2]}" = '["Open kitchen.jpg","Open walk.mp4","Open gone.jpg"] [["▶ 0:42"],["Missing"]]' ]
+  [ "${lines[3]}" = '["xdg-open",true]' ]
+  [ "${lines[4]}" = "true" ]
+}
+
+@test "log: one picture keeps its shape, a message of files alone has no text, and a missing one does not open" {
+  mkdir -p "$BATS_TEST_TMPDIR/home"
+  PHOME="$BATS_TEST_TMPDIR/home" run panel_js "$ATT_JS$LOG_ATT_JS"'
+await load(`Attached (1):\n${up}/153012-kitchen.jpg (photo)`);
+draw();
+console.log(globalThis.VIEWS.length, JSON.stringify(globalThis.IMAGES.filter((p) => p.includes("crew-office-uploads")).map((p) => p.split("/").at(-1))));
+console.log(JSON.stringify([panel.pictures.get(`${up}/153012-kitchen.jpg`).w, panel.pictures.get(`${up}/153012-kitchen.jpg`).h]));
+await load(`Attached (1):\n${up}/153012-gone.jpg (photo)`);
+const n = calls().length;
+const pic = nodes(draw()).find((n) => /^pic-/.test(n.id));
+if (pic.click) click((cx) => pic.click({}, { ...cx, stop_propagation() {} }));
+console.log(calls().length - n, shown(/^Missing$/).length);'
+  [ "$status" -eq 0 ]
+  [ "${lines[0]}" = '0 ["153012-kitchen.jpg.fit.png"]' ]
+  [ "${lines[1]}" = '[480,120]' ]
+  [ "${lines[2]}" = "0 1" ]
+}
+
+@test "log: two reads of pictures that overlap keep each other's" {
+  run panel_js '
+const waiting = {};
+panel.readPicture = (path) => new Promise((ok) => { waiting[path] = () => ok({ gone: false }); });
+const tick = () => new Promise((r) => setImmediate(r));
+const first = panel.readPictures(["/a", "/b"]);
+waiting["/a"](); await tick();          // the first read is part way
+const second = panel.readPictures(["/c"]);
+waiting["/c"](); await second;          // another one comes and goes
+waiting["/b"](); await first;
+console.log([...panel.pictures.keys()].sort().join(" "));'
+  [ "$status" -eq 0 ]
+  [ "$output" = "/a /b /c" ]
+}
+
+@test "log: it is drawn again when a narrower panel changes the width a picture can take" {
+  run panel_js "$ATT_JS"'
+let width = 300;
+panel.host.width = () => width;
+const was = panel.logInputs();
+width = 270;
+console.log(panel.logInputs().some((v, i) => v !== was[i]));'
+  [ "$status" -eq 0 ]
+  [ "$output" = "true" ]
 }
