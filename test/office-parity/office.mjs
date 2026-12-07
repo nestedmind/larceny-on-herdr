@@ -46,6 +46,7 @@ export const panes = () => [{ pane: "p1", tab: "t", mod: "crew-office", focused:
 export const run = () => {};
 export const appHome = () => "/h/herdr-app";
 export const exec = () => new Promise(() => {});
+export const pickFiles = () => Promise.resolve([]);
 export const notify = () => {};
 export const props = () => ({ crew: "parity", seed: 1 });
 export const theme = () => new Proxy({}, { get: () => "#808080" });
