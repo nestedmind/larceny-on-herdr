@@ -286,7 +286,7 @@ named_commands() {
 
 @test "the skill gives the findings log columns and who fills each" {
   grep -qF '.loh/review-findings.md' "$(skill_file)"
-  grep -qF 'date | repo#PR | round | head | finding (one line) | severity | verifier: CONFIRMED/REFUTED/UNCERTAIN | Amy: kept/dropped | outcome' "$(skill_file)"
+  grep -qF 'date | repo#PR | round | head | finding (one line) | severity | verifier: CONFIRMED/REFUTED/UNCERTAIN | Amy: kept/dropped | outcome | lane' "$(skill_file)"
   section=$(awk '/^## Reviewer/{f=1;next} /^## /{f=0} f' "$(skill_file)")
   [[ "$section" == *'You append one row per finding'* ]]
   [[ "$section" == *'fixed'*'dismissed'*'wrong'* ]]
@@ -406,13 +406,13 @@ reviewer_section() {
   [[ "$line" == *"5-round cap and the approval rules are the same in both lanes"* ]]
 }
 
-@test "instruction files, parsed text, directives and policy wording are never light" {
+@test "the light lane excludes instruction files, parsed text and directives, and limits tests and policy wording" {
   line=$(reviewer_section | grep -F -- '- **Light lane.**')
   [[ "$line" == *'Never light: skill, agent, prompt, `CLAUDE.md` and config files'* ]]
   [[ "$line" == *"any text that another file parses or matches"* ]]
-  [[ "$line" == *'directive comments, such as `shellcheck disable`'* ]]
-  [[ "$line" == *"policy, legal or refund wording"* ]]
-  [[ "$line" == *"A light-lane test edit only updates pinned strings."* ]]
+  [[ "$line" == *'A directive comment, such as `shellcheck disable`, is not a comment here.'* ]]
+  [[ "$line" == *"Also never light: policy, legal or refund wording, unless the ticket records the owner's decision on that exact wording."* ]]
+  [[ "$line" == *"A light-lane test edit only updates pinned strings: it never drops or loosens an assertion."* ]]
 }
 
 @test "the subagent steps are marked as full lane only" {
@@ -429,6 +429,14 @@ reviewer_section() {
 @test "both review logs say what a light-lane round records" {
   section=$(reviewer_section)
   [[ "$section" == *'A light-lane finding has no verifier: put `-` in that column.'* ]]
-  [[ "$section" == *'Each timing row names its lane, `light` or `full`.'* ]]
+  [[ "$section" == *'| outcome | lane`'* ]]
+  [[ "$section" == *'`lane` is `light` or `full`, and comes last so older rows keep their columns.'* ]]
+  [[ "$section" == *'`.loh/review-times.md`. Its last column is `lane` too.'* ]]
   [[ "$section" == *'A light-lane row has `-` for the helper and verifier times.'* ]]
+}
+
+@test "a light-lane round counts toward the cap, and a cosmetic fix still needs no round" {
+  line=$(reviewer_section | grep -F -- '- **Saying which.**')
+  [[ "$line" == *"A light-lane round counts toward the cap like every round."* ]]
+  [[ "$line" == *'A cosmetic fix that `adversarial-review` says needs no new round still needs none.'* ]]
 }
