@@ -401,7 +401,34 @@ reviewer_section() {
 
 @test "every posted verdict names its lane on the first line" {
   line=$(reviewer_section | grep -F -- '- **Saying which.**')
-  [[ "$line" == *"first line of every posted verdict names the lane"* ]]
+  [[ "$line" == *"first line of every posted verdict, after any persona label, names the lane"* ]]
   [[ "$line" == *'"Light lane: copy only" or "Full lane"'* ]]
   [[ "$line" == *"5-round cap and the approval rules are the same in both lanes"* ]]
+}
+
+@test "instruction files, parsed text, directives and policy wording are never light" {
+  line=$(reviewer_section | grep -F -- '- **Light lane.**')
+  [[ "$line" == *'Never light: skill, agent, prompt, `CLAUDE.md` and config files'* ]]
+  [[ "$line" == *"any text that another file parses or matches"* ]]
+  [[ "$line" == *'directive comments, such as `shellcheck disable`'* ]]
+  [[ "$line" == *"policy, legal or refund wording"* ]]
+  [[ "$line" == *"A light-lane test edit only updates pinned strings."* ]]
+}
+
+@test "the subagent steps are marked as full lane only" {
+  section=$(reviewer_section)
+  [[ "$section" == *"Each round of each PR is reviewed in one of two lanes."* ]]
+  [[ "$section" == *"In the full lane you are the review coordinator. Each full-lane round goes reviewer, then verifier, then you."* ]]
+  [[ "$section" == *"and the lane is full, dispatch one reviewer subagent"* ]]
+  [[ "$section" == *"You decide without re-reading the whole diff in the full lane."* ]]
+  [[ "$section" == *"picks its lane again. In the full lane it gets a fresh subagent pair"* ]]
+  [[ "$section" == *"In either lane, check that every earlier finding was addressed."* ]]
+  grep -qF 'in the full lane Amy dispatches one reviewer subagent' "$(skill_file)"
+}
+
+@test "both review logs say what a light-lane round records" {
+  section=$(reviewer_section)
+  [[ "$section" == *'A light-lane finding has no verifier: put `-` in that column.'* ]]
+  [[ "$section" == *'Each timing row names its lane, `light` or `full`.'* ]]
+  [[ "$section" == *'A light-lane row has `-` for the helper and verifier times.'* ]]
 }
