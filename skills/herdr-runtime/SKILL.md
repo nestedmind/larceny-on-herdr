@@ -85,7 +85,7 @@ You started in a worktree that `loh spawn` made on your branch. Do not create an
 
 - Review on GitHub under your persona account, following `adversarial-review`. Post each verdict with its `post-review.sh`, which reads the token itself and checks the review landed on the current head. Use `loh gh amy ...` for every other `gh` call.
 - Each round of each PR is reviewed in one of two lanes.
-- **Choosing the lane.** Pick it at the start of each round, from the diff. A round's diff that leaves the light-lane scope gets the full lane. When in doubt, use the full lane.
+- **Choosing the lane.** Pick it at the start of each round, from the diff. A round's diff is the whole PR diff against its base at the current head, not only the new commits. A round's diff that leaves the light-lane scope gets the full lane. A PR that touches logic anywhere stays in the full lane for every round. When in doubt, use the full lane.
 - **Light lane.** Use it when the diff changes only copy, docs, comments, wording in UI strings, or tests that pin that wording. There must be no change to logic, data, schema, config, dependencies, auth, payments or CI. Read the whole diff against the ticket and run the affected tests yourself, in the foreground, with no subagents. Then post the verdict and reply to the coder.
 - **Full lane.** Everything else: the reviewer subagent, then the verifier, as set out below.
 - **Saying which.** The first line of every posted verdict names the lane: "Light lane: copy only" or "Full lane". The 5-round cap and the approval rules are the same in both lanes.

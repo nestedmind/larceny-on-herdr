@@ -393,6 +393,12 @@ reviewer_section() {
   [[ "$line" == *"When in doubt, use the full lane."* ]]
 }
 
+@test "the lane is picked from the whole PR diff, not only the new commits" {
+  line=$(reviewer_section | grep -F -- '- **Choosing the lane.**')
+  [[ "$line" == *"whole PR diff against its base at the current head, not only the new commits"* ]]
+  [[ "$line" == *"A PR that touches logic anywhere stays in the full lane for every round."* ]]
+}
+
 @test "every posted verdict names its lane on the first line" {
   line=$(reviewer_section | grep -F -- '- **Saying which.**')
   [[ "$line" == *"first line of every posted verdict names the lane"* ]]
