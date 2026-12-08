@@ -360,3 +360,42 @@ coordinator_section() {
   [[ "$line" == *"Discord could not be reached"* ]]
   [[ "$line" == *"one Discord reminder per waiting item"* ]]
 }
+
+# Print the Reviewer section (up to the next "## " heading).
+reviewer_section() {
+  awk '/^## Reviewer$/ {on=1; next} /^## / {on=0} on' "$(skill_file)"
+}
+
+@test "the light lane is for copy and docs diffs, with no logic change" {
+  line=$(reviewer_section | grep -F -- '- **Light lane.**')
+  [[ "$line" == *"only copy, docs, comments, wording in UI strings, or tests that pin that wording"* ]]
+  [[ "$line" == *"no change to logic, data, schema, config, dependencies, auth, payments or CI"* ]]
+}
+
+@test "the light lane reads the whole diff and runs the tests without subagents" {
+  line=$(reviewer_section | grep -F -- '- **Light lane.**')
+  [[ "$line" == *"whole diff against the ticket"* ]]
+  [[ "$line" == *"run the affected tests yourself"* ]]
+  [[ "$line" == *"with no subagents"* ]]
+  [[ "$line" == *"post the verdict"* ]]
+}
+
+@test "the full lane is everything else, with the reviewer and the verifier" {
+  line=$(reviewer_section | grep -F -- '- **Full lane.**')
+  [[ "$line" == *"Everything else"* ]]
+  [[ "$line" == *"reviewer subagent, then the verifier"* ]]
+}
+
+@test "the lane is picked each round from the diff, and doubt means full" {
+  line=$(reviewer_section | grep -F -- '- **Choosing the lane.**')
+  [[ "$line" == *"at the start of each round, from the diff"* ]]
+  [[ "$line" == *"leaves the light-lane scope gets the full lane"* ]]
+  [[ "$line" == *"When in doubt, use the full lane."* ]]
+}
+
+@test "every posted verdict names its lane on the first line" {
+  line=$(reviewer_section | grep -F -- '- **Saying which.**')
+  [[ "$line" == *"first line of every posted verdict names the lane"* ]]
+  [[ "$line" == *'"Light lane: copy only" or "Full lane"'* ]]
+  [[ "$line" == *"5-round cap and the approval rules are the same in both lanes"* ]]
+}
