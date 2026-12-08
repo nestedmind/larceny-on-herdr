@@ -409,9 +409,9 @@ reviewer_section() {
 @test "the light lane excludes instruction files, parsed text and directives, and limits tests and policy wording" {
   line=$(reviewer_section | grep -F -- '- **Light lane.**')
   [[ "$line" == *'Never light: skill, agent, prompt, `CLAUDE.md` and config files'* ]]
-  [[ "$line" == *"any text that another file parses or matches"* ]]
+  [[ "$line" == *"any text that code other than a test parses or matches"* ]]
   [[ "$line" == *'A directive comment, such as `shellcheck disable`, is not a comment here.'* ]]
-  [[ "$line" == *"Also never light: policy, legal or refund wording, unless the ticket records the owner's decision on that exact wording."* ]]
+  [[ "$line" == *"Also never light: policy, legal or refund wording, unless the ticket body, written by the coordinator, quotes the owner's decision on that exact wording with its date; a coder's comment or the PR does not count."* ]]
   [[ "$line" == *"A light-lane test edit only updates pinned strings: it never drops or loosens an assertion."* ]]
 }
 
