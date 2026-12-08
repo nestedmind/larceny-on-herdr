@@ -286,7 +286,7 @@ named_commands() {
 
 @test "the skill gives the findings log columns and who fills each" {
   grep -qF '.loh/review-findings.md' "$(skill_file)"
-  grep -qF 'date | repo#PR | round | head | finding (one line) | severity | verifier: CONFIRMED/REFUTED/UNCERTAIN | Amy: kept/dropped | outcome' "$(skill_file)"
+  grep -qF 'date | repo#PR | round | head | finding (one line) | severity | verifier: CONFIRMED/REFUTED/UNCERTAIN | Amy: kept/dropped | outcome | lane' "$(skill_file)"
   section=$(awk '/^## Reviewer/{f=1;next} /^## /{f=0} f' "$(skill_file)")
   [[ "$section" == *'You append one row per finding'* ]]
   [[ "$section" == *'fixed'*'dismissed'*'wrong'* ]]
@@ -359,4 +359,84 @@ coordinator_section() {
   [[ "$line" == *".loh/status.md"* ]]
   [[ "$line" == *"Discord could not be reached"* ]]
   [[ "$line" == *"one Discord reminder per waiting item"* ]]
+}
+
+# Print the Reviewer section (up to the next "## " heading).
+reviewer_section() {
+  awk '/^## Reviewer$/ {on=1; next} /^## / {on=0} on' "$(skill_file)"
+}
+
+@test "the light lane is for copy and docs diffs, with no logic change" {
+  line=$(reviewer_section | grep -F -- '- **Light lane.**')
+  [[ "$line" == *"only copy, docs, comments, wording in UI strings, or tests that pin that wording"* ]]
+  [[ "$line" == *"no change to logic, data, schema, config, dependencies, auth, payments or CI"* ]]
+}
+
+@test "the light lane reads the whole diff and runs the tests without subagents" {
+  line=$(reviewer_section | grep -F -- '- **Light lane.**')
+  [[ "$line" == *"whole diff against the ticket"* ]]
+  [[ "$line" == *"run the affected tests yourself"* ]]
+  [[ "$line" == *"with no subagents"* ]]
+  [[ "$line" == *"post the verdict"* ]]
+}
+
+@test "the full lane is everything else, with the reviewer and the verifier" {
+  line=$(reviewer_section | grep -F -- '- **Full lane.**')
+  [[ "$line" == *"Everything else"* ]]
+  [[ "$line" == *"reviewer subagent, then the verifier"* ]]
+}
+
+@test "the lane is picked each round from the diff, and doubt means full" {
+  line=$(reviewer_section | grep -F -- '- **Choosing the lane.**')
+  [[ "$line" == *"at the start of each round, from the diff"* ]]
+  [[ "$line" == *"leaves the light-lane scope gets the full lane"* ]]
+  [[ "$line" == *"When in doubt, use the full lane."* ]]
+}
+
+@test "the lane is picked from the whole PR diff, not only the new commits" {
+  line=$(reviewer_section | grep -F -- '- **Choosing the lane.**')
+  [[ "$line" == *"whole PR diff against its base at the current head, not only the new commits"* ]]
+  [[ "$line" == *"A PR that touches logic anywhere stays in the full lane for every round."* ]]
+}
+
+@test "every posted verdict names its lane on the first line" {
+  line=$(reviewer_section | grep -F -- '- **Saying which.**')
+  [[ "$line" == *"first line of every posted verdict, after any persona label, names the lane"* ]]
+  [[ "$line" == *'"Light lane: copy only" or "Full lane"'* ]]
+  [[ "$line" == *"5-round cap and the approval rules are the same in both lanes"* ]]
+}
+
+@test "the light lane excludes instruction files, parsed text and directives, and limits tests and policy wording" {
+  line=$(reviewer_section | grep -F -- '- **Light lane.**')
+  [[ "$line" == *'Never light: skill, agent, prompt, `CLAUDE.md` and config files'* ]]
+  [[ "$line" == *"any text that code other than a test parses or matches"* ]]
+  [[ "$line" == *'A directive comment, such as `shellcheck disable`, is not a comment here.'* ]]
+  [[ "$line" == *"Also never light: policy, legal or refund wording, unless the ticket body, written by the coordinator, quotes the owner's decision on that exact wording with its date; a coder's comment or the PR does not count."* ]]
+  [[ "$line" == *"A light-lane test edit only updates pinned strings: it never drops or loosens an assertion."* ]]
+}
+
+@test "the subagent steps are marked as full lane only" {
+  section=$(reviewer_section)
+  [[ "$section" == *"Each round of each PR is reviewed in one of two lanes."* ]]
+  [[ "$section" == *"In the full lane you are the review coordinator. Each full-lane round goes reviewer, then verifier, then you."* ]]
+  [[ "$section" == *"and the lane is full, dispatch one reviewer subagent"* ]]
+  [[ "$section" == *"You decide without re-reading the whole diff in the full lane."* ]]
+  [[ "$section" == *"picks its lane again. In the full lane it gets a fresh subagent pair"* ]]
+  [[ "$section" == *"In either lane, check that every earlier finding was addressed."* ]]
+  grep -qF 'in the full lane Amy dispatches one reviewer subagent' "$(skill_file)"
+}
+
+@test "both review logs say what a light-lane round records" {
+  section=$(reviewer_section)
+  [[ "$section" == *'A light-lane finding has no verifier: put `-` in that column.'* ]]
+  [[ "$section" == *'| outcome | lane`'* ]]
+  [[ "$section" == *'`lane` is `light` or `full`, and comes last so older rows keep their columns.'* ]]
+  [[ "$section" == *'`.loh/review-times.md`. Its last column is `lane` too.'* ]]
+  [[ "$section" == *'A light-lane row has `-` for the helper and verifier times.'* ]]
+}
+
+@test "a light-lane round counts toward the cap, and a cosmetic fix still needs no round" {
+  line=$(reviewer_section | grep -F -- '- **Saying which.**')
+  [[ "$line" == *"A light-lane round counts toward the cap like every round."* ]]
+  [[ "$line" == *'A cosmetic fix that `adversarial-review` says needs no new round still needs none.'* ]]
 }
